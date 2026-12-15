@@ -32,6 +32,10 @@ use crate::mcp::handle_mcp;
 pub fn build_router(runtime: Arc<LiteRuntime>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/api/v1/lite/sessions/:session_id/screen",
+            get(crate::runtime::screen::upgrade),
+        )
         .route("/metrics", get(metrics_prometheus))
         .route("/mcp", post(handle_mcp))
         .route("/api/v1/lite/events", get(rest_events_sse))
@@ -253,7 +257,7 @@ pub(crate) fn authorize(
     Ok(record)
 }
 
-fn map_runtime_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+pub(crate) fn map_runtime_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     let msg = error.to_string();
     if let Some(host) = msg.strip_prefix("PRIVATE_NETWORK_HOST_NOT_AUTHORIZED:") {
         return (
@@ -272,7 +276,7 @@ fn map_runtime_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
         || msg.contains("ADMIN_SCOPE_REQUIRED")
     {
         StatusCode::FORBIDDEN
-    } else if msg.contains("ALREADY_IN_USE") {
+    } else if msg.contains("ALREADY_IN_USE") || msg.contains("CONTROL_BUSY") {
         StatusCode::CONFLICT
     } else if msg.contains("NOT_FOUND") {
         StatusCode::NOT_FOUND
@@ -1120,9 +1124,15 @@ async fn rest_cdp_ws_proxy(
         )
             .into_response();
     };
+    if !caller.has_scope("admin") || std::env::var("LITE_TRUSTED_CDP").as_deref() != Ok("true") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let upstream_ws_url = match rt.active_page_ws_for_agent(&caller, &session_id).await {
         Ok(url) => url,
         Err(err) => return map_runtime_error(err).into_response(),
+    };
+    let Ok(permit) = rt.agent_permit(&session_id).await else {
+        return StatusCode::CONFLICT.into_response();
     };
     let (upstream_ws, _) = match tokio_tungstenite::connect_async(&upstream_ws_url).await {
         Ok(pair) => pair,
@@ -1147,6 +1157,7 @@ async fn rest_cdp_ws_proxy(
 
     tokio::spawn(async move {
         let _active_op = active_op_guard;
+        let _permit = permit;
         if let Ok(upgraded) = hyper::upgrade::on(req).await {
             let client_ws =
                 WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;

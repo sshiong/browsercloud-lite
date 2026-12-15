@@ -56,7 +56,12 @@ async fn main() -> Result<()> {
         .init();
 
     let bind_addr: SocketAddr = std::env::var("LITE_BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8130".to_owned())
+        .unwrap_or_else(|_| {
+            format!(
+                "127.0.0.1:{}",
+                std::env::var("LITE_PORT").unwrap_or_else(|_| "8130".into())
+            )
+        })
         .parse()
         .context("LITE_BIND_ADDR must be a valid host:port")?;
     let data_dir =
@@ -94,13 +99,20 @@ async fn main() -> Result<()> {
     let store = Arc::new(LiteStore::open(&data_dir.join("lite.sqlite3"))?);
     let explicit_token = std::env::var("LITE_BOOTSTRAP_TOKEN").ok();
     if let Some(issued) = store.ensure_bootstrap_token(explicit_token.as_deref(), max_sessions)? {
-        let token_file = data_dir.join("bootstrap-token");
-        write_private_file(&token_file, &format!("{}\n", issued.bearer_token))?;
-        tracing::info!(
-            token_id = issued.token.token_id,
-            token_file = %token_file.display(),
-            "Generated initial L0 Lite admin/agent bearer token (mode 0600)"
-        );
+        if explicit_token
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            tracing::info!("Initialized administrator from environment");
+        } else {
+            let token_file = data_dir.join("bootstrap-token");
+            write_private_file(&token_file, &format!("{}\n", issued.bearer_token))?;
+            tracing::info!(
+                token_id = issued.token.token_id,
+                token_file = %token_file.display(),
+                "Generated initial L0 Lite admin/agent bearer token (mode 0600)"
+            );
+        }
     }
 
     let config = LiteConfig {

@@ -3,6 +3,7 @@
 mod actions;
 mod network_policy;
 mod profiles;
+pub(crate) mod screen;
 
 use crate::backpressure::{
     read_host_io_psi_some10, BackpressureSnapshot, GradedBackpressure, PressureSample,
@@ -273,6 +274,7 @@ struct WarmInstance {
 }
 
 struct LiveSessionState {
+    control: Arc<Mutex<()>>,
     runtime_key: String,
     cdp_endpoint: String,
     input: Arc<CdpDesktopInput>,
@@ -1188,6 +1190,7 @@ impl LiteRuntime {
                 live.insert(
                     record.session_id.clone(),
                     LiveSessionState {
+                        control: Default::default(),
                         runtime_key,
                         cdp_endpoint,
                         input,
@@ -1254,8 +1257,8 @@ impl LiteRuntime {
     async fn refresh_state(&self, session_id: &str) -> Result<CurrentState> {
         let state = self.collector.collect_current_state(session_id).await?;
         if let Ok(ws) = self.collector.active_page_websocket(session_id).await {
-            if let Some(live) = self.live.lock().await.get(session_id) {
-                let _ = live.input.rebind(&ws).await;
+            if let Ok(input) = self.input_for(session_id).await {
+                input.rebind(&ws).await?;
             }
         }
         let mut live = self.live.lock().await;

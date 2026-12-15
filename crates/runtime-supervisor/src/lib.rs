@@ -1271,7 +1271,10 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         }
 
         if spec.display.is_empty() {
-            command.arg("--headless=new");
+            // Headed Lite uses the operator's existing desktop or Xvfb DISPLAY.
+            if std::env::var("LITE_HEADED").as_deref() != Ok("true") {
+                command.arg("--headless=new");
+            }
         } else {
             command.env("DISPLAY", &spec.display);
         }
@@ -1860,5 +1863,4 @@ mod tests {
         assert_eq!(cgroup.cumulative_media_cpu_usage_micros(), Some(67_890));
         fs::remove_dir_all(root).unwrap();
     }
-
 }

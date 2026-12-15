@@ -58,6 +58,7 @@ impl LiteRuntime {
             }
         };
         self.ensure_running(&record).await?;
+        let _permit = self.agent_permit(session_id).await?;
         self.collector.navigate(session_id, &validated).await?;
         let state = self.refresh_state(session_id).await?;
         self.store
@@ -548,6 +549,7 @@ impl LiteRuntime {
         session_id: &str,
         step: &ActionStepParams,
     ) -> Result<CurrentState> {
+        let _permit = self.agent_permit(session_id).await?;
         let current = self.refresh_state(session_id).await?;
         let revision = step.target_revision.unwrap_or(current.target_revision);
         let input = self.input_for(session_id).await?;
@@ -920,7 +922,7 @@ async fn select_all_and_type<F: FnMut() -> u64>(
     Ok(())
 }
 
-fn parse_input_key(raw: &str) -> Result<InputKey> {
+pub(super) fn parse_input_key(raw: &str) -> Result<InputKey> {
     match raw {
         "Enter" => Ok(InputKey::Enter),
         "Tab" => Ok(InputKey::Tab),

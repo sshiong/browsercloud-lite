@@ -1,0 +1,94 @@
+"""Local acceptance only. Python 3 + websockets, no runtime dependency."""
+import http.server as http, threading, os, secrets, tempfile, urllib.request as u, urllib.error, signal, time, json, subprocess, sys, socket, statistics, pathlib, base64
+from websockets.sync.client import connect
+stage=sys.argv[1]
+page=b'''<title>fixture</title><style>body{height:2400px;margin:0}button{width:120px;height:60px}i{position:absolute;width:40px;height:40px;background:red;animation:go 1s linear infinite alternate}@keyframes go{to{transform:translateY(250px)}}</style><button id=b>Press</button><input aria-label=editor><i></i><script>
+b.onclick=()=>document.body.style.background=document.body.style.background=='blue'?'lime':'blue'
+let log=[];for(let k of ['keydown','keyup','mousedown','mouseup','click','mousemove'])addEventListener(k,e=>{if(k=='mousemove'&&!e.buttons)return;log.push(k+':'+(e.key||[e.clientX,e.clientY]));document.title=log.join('|')})
+</script>'''
+class Handler(http.BaseHTTPRequestHandler):
+ def log_message(self,*args):pass
+ def do_GET(self):
+    self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(page)
+srv=http.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+threading.Thread(target=srv.serve_forever,daemon=True).start()
+origin='http://127.0.0.1:'+str(srv.server_port)
+with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
+addr='127.0.0.1:'+str(port)
+root='http://'+addr
+api='/api/v1/lite/sessions'
+headers={'Authorization':'Bearer '+secrets.token_urlsafe(40),'Content-Type':'application/json'}
+results=dict(stage=stage)
+opener=u.build_opener(u.ProxyHandler({}))
+def call(path,data=None,status=200,auth=None):
+ req=u.Request(root+path,None if data is None else json.dumps(data).encode(),auth or headers)
+ try:r=opener.open(req,timeout=60)
+ except urllib.error.HTTPError as e:r=e
+ raw=r.read()
+ if r.code!=status:raise AssertionError((path,r.code,raw[:200] if 'tokens' not in path else 'token error'))
+ return json.loads(raw)
+def create(**params):
+ t=time.monotonic()
+ r=call(api,dict(start_url=origin,allowed_private_hosts=['127.0.0.1'],**params),201)['session']
+ assert r['state']=='RUNNING'
+ results.setdefault('create_ms',[]).append(round(1000*(time.monotonic()-t),1))
+ return api+'/'+r['sessionId']
+def observe(s):
+ for _ in range(20):
+    v=call(s+'/observe',{})
+    if {'button','textbox'}<={a['role'] for a in v['summary']['targets']}:return v
+    time.sleep(.1)
+ raise AssertionError(str(v)[:350])
+def target(v,role):return next(a['element_id'] for a in v['summary']['targets'] if a['role']==role)
+def click(s,status=200):return call(s+'/act',dict(action='click',target=button),status)
+def test():
+ global button
+ for i in range(100):
+    try:results['health']=call('/healthz')['status'];break
+    except OSError:time.sleep(.05)
+ assert results['health']=='UP'
+ a=create();v=observe(a);button=target(v,'button');assert button and target(v,'textbox');results['observe']=True
+ if stage=='screen':
+    b=create()
+    other=target(observe(b),'button')
+    click(a)
+    frames=[];delays=[];actions=[]
+    def read():
+        j=json.loads(ws.recv(timeout=4))
+        if 'jpeg' in j:
+            assert base64.b64decode(j['jpeg'])[:2]==b'\xff\xd8'
+            frames.append(time.monotonic())
+        return j
+    def cmd(op,**kw):
+        t=time.monotonic();ws.send(json.dumps(dict(op=op,**kw)))
+        while 'ok' not in (j:=read()):pass
+        assert j['ok'],j
+        actions.append(round(1000*(time.monotonic()-t),2))
+    with connect('ws://'+addr+a+'/screen',additional_headers=headers,proxy=None) as ws:
+        while len(frames)<2 or frames[-1]-frames[0]<2:read()
+        from PIL import Image
+        import io
+        results['fps']=round((len(frames)-1)/(frames[-1]-frames[0]),2)
+        cmd('takeover');click(a,409);call(b+'/act',dict(action='click',target=other));cmd('move',x=30,y=25)
+        for c in [1,2,1,2,1]:
+            t=time.monotonic();cmd('click')
+            while time.monotonic()-t<2:
+                j=read()
+                if 'jpeg' in j and Image.open(io.BytesIO(base64.b64decode(j['jpeg']))).getpixel((30,150))[c]>200:break
+            else:raise AssertionError('visual response timeout')
+            delays.append(round(1000*(time.monotonic()-t),2))
+        cmd('key_down',key='Shift');cmd('release')
+        click(a);cmd('takeover');cmd('key_down',key='Alt')
+    time.sleep(.15);click(a)
+    title=observe(a)['summary']['title']
+    assert 'click:60,30|'+'mousedown:30,25|mouseup:30,25|click:30,25|'*5+'keydown:Shift|keyup:Shift|mousedown:60,30' in title and 'keyup:Alt|mousedown:60,30' in title,title
+    results.update(click_to_pixel_ms=delays,ws_ack_ms=actions,order=True,independent=True)
+with tempfile.TemporaryDirectory() as data:
+ env=dict(os.environ,LITE_DATA_DIR=data,LITE_BOOTSTRAP_TOKEN=headers['Authorization'][7:],CHROMIUM_PATH=os.getenv('CHROMIUM_PATH','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),LITE_BIND_ADDR=addr,LITE_PORT=str(port),LITE_MAX_SESSIONS='2',LITE_WARM_POOL_SIZE='0',LITE_IDLE_TIMEOUT_SECONDS='30')
+ start=time.monotonic()
+ p=subprocess.Popen(['target/'+os.getenv('BUILD','debug')+'/browsercloud-lite'],env=env,stdout=subprocess.DEVNULL)
+ try:test();results['passed']=True
+ except Exception:results['passed']=False;raise
+ finally:
+    p.send_signal(signal.SIGTERM);p.wait(20)
+    results['seconds']=round(time.monotonic()-start,2);print(json.dumps(results),flush=True)

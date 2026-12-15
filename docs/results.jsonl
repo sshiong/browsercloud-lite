@@ -1,0 +1,2 @@
+{"stage": "screen", "health": "UP", "create_ms": [1675.2, 572.0], "observe": true, "fps": 17.31, "passed": false, "seconds": 6.23}
+{"stage": "screen", "health": "UP", "create_ms": [835.0, 1797.0], "observe": true, "fps": 15.18, "click_to_pixel_ms": [71.64, 50.2, 50.2, 50.44, 67.49], "ws_ack_ms": [0.67, 2.91, 4.29, 2.65, 1.78, 1.7, 2.27, 1.7, 2.14, 0.36, 0.98], "order": true, "independent": true, "passed": true, "seconds": 6.6}
