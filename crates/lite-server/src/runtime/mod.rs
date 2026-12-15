@@ -7,6 +7,7 @@ mod network_policy;
 mod profiles;
 pub(crate) mod proxies;
 pub(crate) mod screen;
+pub mod turn;
 
 use crate::backpressure::{
     read_host_io_psi_some10, BackpressureSnapshot, GradedBackpressure, PressureSample,
@@ -30,7 +31,7 @@ use runtime_supervisor::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use state_collector::{BrowserStateCollector, CdpStateCollector, CurrentState};
+use state_collector::{CdpStateCollector, CurrentState};
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -170,6 +171,7 @@ fn default_observe_mode() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ActionStepParams {
+    pub locator: Option<turn::Locator>,
     pub wait: Option<WaitParams>,
     pub action: String,
     pub target: Option<String>,
@@ -284,7 +286,7 @@ struct LiveSessionState {
     runtime_key: String,
     cdp_endpoint: String,
     input: Arc<CdpDesktopInput>,
-    last_states: Vec<CurrentState>,
+    last_states: Vec<Arc<CurrentState>>,
     warm_handoff: Option<(PathBuf, PathBuf, PathBuf)>,
     egress_guard: Option<EgressGuardHandle>,
 }
@@ -1371,12 +1373,12 @@ impl LiteRuntime {
         Ok(())
     }
 
-    async fn refresh_state(&self, session_id: &str) -> Result<CurrentState> {
+    async fn refresh_state(&self, session_id: &str) -> Result<Arc<CurrentState>> {
         // A click may have committed a new document between DOM and AX reads.
         // Only repeat the read, never the action that triggered navigation.
         let mut retries = 3;
-        let state = loop {
-            match self.collector.collect_current_state(session_id).await {
+        let (state, ws) = loop {
+            match self.collector.collect_for_input(session_id).await {
                 Err(e)
                     if retries > 0
                         && state_collector::snapshot_failure_reason(&e) == "DOCUMENT_CHANGED" =>
@@ -1387,11 +1389,8 @@ impl LiteRuntime {
                 result => break result?,
             }
         };
-        if let Ok(ws) = self.collector.active_page_websocket(session_id).await {
-            if let Ok(input) = self.input_for(session_id).await {
-                input.rebind(&ws).await?;
-            }
-        }
+        self.input_for(session_id).await?.rebind(&ws).await?;
+        let state = Arc::new(state);
         let mut live = self.live.lock().await;
         if let Some(entry) = live.get_mut(session_id) {
             entry

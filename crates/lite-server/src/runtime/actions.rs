@@ -12,6 +12,7 @@ use input_sandbox::{CdpDesktopInput, DesktopInput, InputKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use state_collector::{diff_states, CurrentState, DiffOutcome, DropdownSelectionProbe};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -230,7 +231,7 @@ impl LiteRuntime {
         self.ensure_running(&record).await?;
         let started = Instant::now();
         let state = self
-            .timed_step(caller, session_id, &step, Duration::from_secs(30))
+            .timed_step(caller, session_id, &step, Duration::from_secs(30), None)
             .await?;
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
@@ -267,6 +268,27 @@ impl LiteRuntime {
         session_id: &str,
         params: ActBatchParams,
     ) -> Result<Value> {
+        let (outcomes, final_state, elapsed, all_succeeded) =
+            self.run_steps(caller, session_id, params).await?;
+        Ok(json!({
+            "sessionId": session_id,
+            "succeeded": all_succeeded,
+            "durationMs": elapsed,
+            "steps": outcomes,
+            "url": final_state.url,
+            "title": final_state.title,
+            "stateCursor": state_cursor(&final_state),
+            "stateVersion": final_state.state_version,
+            "targetRevision": final_state.target_revision,
+        }))
+    }
+
+    pub(super) async fn run_steps(
+        &self,
+        caller: &AgentTokenRecord,
+        session_id: &str,
+        params: ActBatchParams,
+    ) -> Result<(Vec<BatchStepOutcome>, Arc<CurrentState>, u64, bool)> {
         ensure!(
             !params.steps.is_empty() && params.steps.len() <= 20,
             "BATCH_STEP_COUNT_INVALID"
@@ -279,11 +301,10 @@ impl LiteRuntime {
         let batch_start = Instant::now();
 
         let mut outcomes = Vec::with_capacity(params.steps.len());
-        let mut latest_state: Option<CurrentState> = None;
+        let mut latest_state: Option<Arc<CurrentState>> = None;
         let mut all_succeeded = true;
 
         for (index, step) in params.steps.iter().enumerate() {
-            let _ = self.store.touch_session_activity(session_id, None);
             if batch_start.elapsed() >= max_duration {
                 all_succeeded = false;
                 outcomes.push(BatchStepOutcome {
@@ -307,6 +328,7 @@ impl LiteRuntime {
                     session_id,
                     step,
                     max_duration.saturating_sub(batch_start.elapsed()),
+                    latest_state.clone(),
                 )
                 .await
             {
@@ -340,7 +362,15 @@ impl LiteRuntime {
                             .map(|s| s.target_revision)
                             .unwrap_or(0),
                     });
-                    if params.stop_on_error || timed_out || error.to_string() == "CONTROL_BUSY" {
+                    // A failed action may have changed the document before it failed.
+                    latest_state = None;
+                    if params.stop_on_error
+                        || timed_out
+                        || matches!(
+                            error.to_string().as_str(),
+                            "CONTROL_BUSY" | "INPUT_ACK_UNKNOWN"
+                        )
+                    {
                         break;
                     }
                 }
@@ -365,17 +395,12 @@ impl LiteRuntime {
             None,
         );
 
-        Ok(json!({
-            "sessionId": session_id,
-            "succeeded": all_succeeded,
-            "durationMs": batch_start.elapsed().as_millis() as u64,
-            "steps": outcomes,
-            "url": final_state.url,
-            "title": final_state.title,
-            "stateCursor": state_cursor(&final_state),
-            "stateVersion": final_state.state_version,
-            "targetRevision": final_state.target_revision,
-        }))
+        Ok((
+            outcomes,
+            final_state,
+            batch_start.elapsed().as_millis() as u64,
+            all_succeeded,
+        ))
     }
 
     pub async fn wait(
@@ -387,6 +412,29 @@ impl LiteRuntime {
         let record = self.require_owned_session(caller, session_id)?;
         let _active_op = self.begin_active_op(session_id);
         self.ensure_running(&record).await?;
+        let (satisfied, state) = self.wait_state(session_id, &params, None).await?;
+        let mut reply = json!({
+            "satisfied":satisfied, "mode":params.mode,
+            "stateCursor":state_cursor(&state),"stateVersion":state.state_version,
+            "targetRevision":state.target_revision,"url":state.url
+        });
+        if !satisfied {
+            reply["reason"] = json!("WAIT_TIMEOUT");
+        }
+        Ok(reply)
+    }
+
+    async fn wait_state(
+        &self,
+        session_id: &str,
+        params: &WaitParams,
+        mut initial: Option<Arc<CurrentState>>,
+    ) -> Result<(bool, Arc<CurrentState>)> {
+        let mut delay_ms = if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
+            16u64
+        } else {
+            200
+        };
         let max_wait_ms = std::env::var("LITE_MAX_WAIT_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -415,7 +463,12 @@ impl LiteRuntime {
                 let _ = self.store.touch_session_activity(session_id, None);
                 last_activity_touch = Instant::now();
             }
-            let state = self.refresh_state(session_id).await?;
+            // The previous step just collected a live confirmation. It can satisfy
+            // a following predicate immediately, but never supplies input geometry.
+            let state = match initial.take() {
+                Some(state) => state,
+                None => self.refresh_state(session_id).await?,
+            };
             let ready = match params.mode.as_str() {
                 "element_ready" => {
                     let target_ref = params
@@ -490,29 +543,25 @@ impl LiteRuntime {
                             || state.network_quiet_millis >= 250)
                 }
             };
-            if ready {
-                return Ok(json!({
-                    "satisfied": true,
-                    "mode": params.mode,
-                    "stateCursor": state_cursor(&state),
-                    "stateVersion": state.state_version,
-                    "targetRevision": state.target_revision,
-                    "url": state.url,
-                }));
+            let left = deadline.saturating_duration_since(Instant::now());
+            if ready || left.is_zero() {
+                return Ok((ready && !left.is_zero(), state));
             }
-            if Instant::now() >= deadline {
-                return Ok(json!({
-                    "satisfied": false,
-                    "mode": params.mode,
-                    "reason": "WAIT_TIMEOUT",
-                    "stateCursor": state_cursor(&state),
-                    "stateVersion": state.state_version,
-                    "targetRevision": state.target_revision,
-                    "url": state.url,
-                }));
+            previous_hash = Some(state.content_hash.clone());
+            if left <= Duration::from_millis(12) {
+                tokio::time::sleep(left).await;
+                return Ok((false, state));
             }
-            previous_hash = Some(state.content_hash);
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            let delay = Duration::from_millis(delay_ms).min(left - Duration::from_millis(10));
+            tokio::time::sleep(delay).await;
+            // Rapidly changing UI settles in a few frames. Slow down idle polling.
+            if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
+                delay_ms = if delay_ms == 16 {
+                    24
+                } else {
+                    (delay_ms * 2).min(400)
+                };
+            }
         }
     }
 
@@ -569,16 +618,17 @@ impl LiteRuntime {
         session_id: &str,
         step: &ActionStepParams,
         budget: Duration,
-    ) -> Result<CurrentState> {
+        initial: Option<Arc<CurrentState>>,
+    ) -> Result<Arc<CurrentState>> {
         if step.action.eq_ignore_ascii_case("wait") {
             let params = step
                 .wait
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("WAIT_PARAMS_REQUIRED"))?;
             return timeout(budget, async {
-                let result = self.wait(caller, session_id, params).await?;
-                ensure!(result["satisfied"] == true, "WAIT_TIMEOUT");
-                self.refresh_state(session_id).await
+                let (ready, state) = self.wait_state(session_id, &params, initial).await?;
+                ensure!(ready, "WAIT_TIMEOUT");
+                Ok(state)
             })
             .await
             .map_err(|_| anyhow::anyhow!("WAIT_TIMEOUT"))?;
@@ -600,8 +650,19 @@ impl LiteRuntime {
         caller: &AgentTokenRecord,
         session_id: &str,
         step: &ActionStepParams,
-    ) -> Result<CurrentState> {
+    ) -> Result<Arc<CurrentState>> {
         let current = self.refresh_state(session_id).await?;
+        let resolved;
+        let step = if let Some(locator) = &step.locator {
+            ensure!(step.target.is_none(), "LOCATOR_AND_TARGET_CONFLICT");
+            resolved = ActionStepParams {
+                target: Some(locator.resolve(&current)?),
+                ..step.clone()
+            };
+            &resolved
+        } else {
+            step
+        };
         let revision = step.target_revision.unwrap_or(current.target_revision);
         let input = self.input_for(session_id).await?;
         let action = step.action.trim().to_ascii_lowercase();
@@ -807,14 +868,7 @@ impl LiteRuntime {
                         "clear" => {
                             input.mouse_move(cx, cy, next()).await?;
                             input.mouse_click(0, 1, next()).await?;
-                            input.key_down(InputKey::Control, next()).await?;
-                            input
-                                .key_down(InputKey::Character("a".to_owned()), next())
-                                .await?;
-                            input
-                                .key_up(InputKey::Character("a".to_owned()), next())
-                                .await?;
-                            input.key_up(InputKey::Control, next()).await?;
+                            input.select_all(next()).await?;
                             input.key_down(InputKey::Backspace, next()).await?;
                             input.key_up(InputKey::Backspace, next()).await?;
                         }
@@ -991,14 +1045,7 @@ async fn select_all_and_type<F: FnMut() -> u64>(
     text: &str,
     next: &mut F,
 ) -> Result<()> {
-    input.key_down(InputKey::Control, next()).await?;
-    input
-        .key_down(InputKey::Character("a".to_owned()), next())
-        .await?;
-    input
-        .key_up(InputKey::Character("a".to_owned()), next())
-        .await?;
-    input.key_up(InputKey::Control, next()).await?;
+    input.select_all(next()).await?;
     input.insert_text(text, next()).await?;
     Ok(())
 }
@@ -1023,7 +1070,7 @@ pub(super) fn parse_input_key(raw: &str) -> Result<InputKey> {
     }
 }
 
-fn state_cursor(state: &CurrentState) -> String {
+pub(super) fn state_cursor(state: &CurrentState) -> String {
     format!(
         "{}:{}:{}",
         state.state_version, state.target_revision, state.content_hash

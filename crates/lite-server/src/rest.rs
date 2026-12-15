@@ -71,6 +71,7 @@ pub fn build_router(runtime: Arc<LiteRuntime>) -> Router {
             "/api/v1/lite/sessions/:session_id/observe",
             post(rest_observe),
         )
+        .route("/api/v1/lite/sessions/:session_id/turn", post(rest_turn))
         .route("/api/v1/lite/sessions/:session_id/act", post(rest_act))
         .route(
             "/api/v1/lite/sessions/:session_id/act-batch",
@@ -402,6 +403,22 @@ async fn rest_act(
         Err(resp) => return resp.into_response(),
     };
     match rt.act(&caller, &session_id, params).await {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => map_runtime_error(err).into_response(),
+    }
+}
+
+async fn rest_turn(
+    State(rt): State<Arc<LiteRuntime>>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+    Json(params): Json<crate::runtime::turn::Turn>,
+) -> Response {
+    let caller = match authorize(&rt, &headers, "sessions") {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+    match rt.turn(&caller, &session_id, params).await {
         Ok(val) => Json(val).into_response(),
         Err(err) => map_runtime_error(err).into_response(),
     }

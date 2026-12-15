@@ -35,6 +35,7 @@ HTTPS、WSS 只使用 TLS 1.3 的 AES-256-GCM 套件。客户端信任 A 的证�
 | GET /api/v1/lite/sessions | browser_list | 并行汇总已路由会话，unavailable 列出无法读取的节点 |
 | POST /api/v1/lite/sessions/{id}/observe | browser_observe | 首次获取 stateCursor，后续用 mode=diff 和 since_cursor，fullRequired 时重新读取全量 |
 | POST /api/v1/lite/sessions/{id}/act-batch | browser_act_batch | 整批只跨机发送一次，在目标节点按顺序执行并返回逐步结果 |
+| POST /api/v1/lite/sessions/{id}/turn | browser_turn | [原生 SDK](../sdk/rust/README.md) 一次提交动作和等待，返回紧凑视图或增量 |
 | POST /api/v1/lite/sessions/{id}/migrate | browser_migrate | 指定 destination，成功后改用新的 sessionId |
 | GET /api/v1/lite/sessions/{id}/screen | WSS | 只允许同 region 且未标为 automation_only 的节点，沿用 takeover 与 release |
 

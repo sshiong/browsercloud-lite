@@ -37,7 +37,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    async fn mcp_protocol_converged_10_tools_multi_agent_isolation_and_origin_guard() {
+    async fn mcp_protocol_converged_tools_multi_agent_isolation_and_origin_guard() {
         let dir = std::env::temp_dir().join(format!("lite-int-{}", Uuid::new_v4().simple()));
         let store = Arc::new(LiteStore::open(&dir.join("lite.sqlite3")).unwrap());
         let admin = store.ensure_bootstrap_token(None, 5).unwrap().unwrap();
@@ -118,7 +118,7 @@ mod integration_tests {
             .unwrap();
         assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
 
-        // 4. MCP initialize + tools/list exposes exactly the 10 converged tools.
+        // 4. MCP initialize + tools/list exposes the converged tools.
         let list_resp = app
             .clone()
             .oneshot(
@@ -156,6 +156,7 @@ mod integration_tests {
                 "browser_screenshot",
                 "browser_profile",
                 "browser_close",
+                "browser_turn",
             ]
         );
 

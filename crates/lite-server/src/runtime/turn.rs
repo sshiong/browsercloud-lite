@@ -1,0 +1,225 @@
+//! One model turn. Run actions against fresh targets and project the final
+//! observation directly, without another browser round trip.
+use super::*;
+use crate::security::hex_encode;
+use sha2::{Digest, Sha256};
+use state_collector::{InteractiveTarget, StateQuality};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Locator {
+    pub role: String,
+    pub name: String,
+}
+impl Locator {
+    pub(super) fn resolve(&self, state: &CurrentState) -> Result<String> {
+        ensure!(
+            !self.name.trim().is_empty() && !self.role.trim().is_empty(),
+            "LOCATOR_INVALID"
+        );
+        ensure!(
+            state.quality == StateQuality::Complete,
+            "LOCATOR_SNAPSHOT_INCOMPLETE"
+        );
+        let mut matches = state.targets.iter().filter(|t| {
+            !t.sensitive
+                && t.role.eq_ignore_ascii_case(&self.role)
+                && t.name.as_deref() == Some(self.name.as_str())
+                && (t.visible || t.visibility_reason.as_deref() == Some("OUTSIDE_VIEWPORT"))
+        });
+        let found = matches.next().context("LOCATOR_NOT_FOUND")?;
+        ensure!(matches.next().is_none(), "LOCATOR_AMBIGUOUS");
+        ensure!(
+            found.interactive && found.enabled && !found.occluded,
+            "LOCATOR_NOT_ACTIONABLE"
+        );
+        Ok(found.element_id.clone())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Turn {
+    #[serde(default)]
+    steps: Vec<ActionStepParams>,
+    since_cursor: Option<String>,
+    max_duration_ms: Option<u64>,
+    limit: Option<usize>,
+    query: Option<String>,
+}
+
+fn trim(text: &str) -> &str {
+    &text[..text.floor_char_boundary(text.len().min(160))]
+}
+
+fn item(t: &InteractiveTarget) -> Value {
+    let mut v = json!({"id":t.element_id,"role":t.role});
+    if t.sensitive {
+        v["sensitive"] = json!(true);
+    } else {
+        for (key, text) in [("name", &t.name), ("value", &t.value)] {
+            if let Some(text) = text.as_deref().filter(|s| !s.is_empty()) {
+                v[key] = json!(trim(text));
+                if text.len() > 160 {
+                    v["clipped"] = json!(true);
+                }
+            }
+        }
+    }
+    for (key, on) in [
+        ("disabled", !t.enabled),
+        ("offscreen", !t.in_viewport),
+        ("blocked", t.occluded || !t.interactive),
+        ("focused", t.focused),
+    ] {
+        if on {
+            v[key] = json!(true);
+        }
+    }
+    if let Some(b) = t.checked {
+        v["checked"] = json!(b);
+    }
+    if let Some(b) = t.selected {
+        v["selected"] = json!(b);
+    }
+    v
+}
+
+struct Filter {
+    query: String,
+    limit: usize,
+}
+impl Filter {
+    fn cursor(&self, s: &CurrentState) -> String {
+        let mut h = Sha256::new();
+        h.update(s.session_id.as_bytes());
+        h.update(actions::state_cursor(s));
+        h.update([self.limit as u8]);
+        h.update(self.query.as_bytes());
+        hex_encode(&h.finalize()[..16])
+    }
+    fn targets(&self, s: &CurrentState) -> (Vec<Value>, bool) {
+        let mut targets: Vec<_> = s
+            .targets
+            .iter()
+            .filter(|t| {
+                (t.visible || t.visibility_reason.as_deref() == Some("OUTSIDE_VIEWPORT"))
+                    && (self.query.is_empty()
+                        || t.role.to_lowercase().contains(&self.query)
+                        || (!t.sensitive
+                            && t.name
+                                .as_deref()
+                                .is_some_and(|n| n.to_lowercase().contains(&self.query))))
+            })
+            .collect();
+        targets.sort_by_key(|t| {
+            let (x, y) = t
+                .bounds
+                .as_ref()
+                .map(|b| (b.x as i32, b.y as i32))
+                .unwrap_or_default();
+            (!t.focused, !t.in_viewport, y, x)
+        });
+        let mut targets = targets.into_iter();
+        let items = targets.by_ref().take(self.limit).map(item).collect();
+        (
+            items,
+            targets.next().is_some() || s.quality != StateQuality::Complete,
+        )
+    }
+    fn view(
+        &self,
+        state: &CurrentState,
+        previous: Option<&CurrentState>,
+        requested: bool,
+    ) -> Value {
+        let (mut items, more) = self.targets(state);
+        let origin = reqwest::Url::parse(&state.url)
+            .ok()
+            .map(|u| u.origin().ascii_serialization());
+        let mut view = json!({"cursor":self.cursor(state),"title":trim(&state.title),
+            "origin":origin,"more":more,"mode":"full"});
+        if let Some(before) = previous.filter(|s| s.active_tab_id == state.active_tab_id) {
+            let (old, _) = self.targets(before);
+            let mut map: BTreeMap<_, _> =
+                old.iter().map(|v| (v["id"].as_str().unwrap(), v)).collect();
+            items.retain(|v| map.remove(v["id"].as_str().unwrap()) != Some(v));
+            view["mode"] = json!("diff");
+            if !map.is_empty() {
+                view["removed"] = json!(map.keys().collect::<Vec<_>>());
+            }
+        } else if requested {
+            view["reset"] = json!(true);
+        }
+        view["items"] = Value::Array(items);
+        view
+    }
+}
+
+impl LiteRuntime {
+    pub async fn turn(&self, caller: &AgentTokenRecord, id: &str, params: Turn) -> Result<Value> {
+        let before = Instant::now();
+        let filter = Filter {
+            limit: params.limit.unwrap_or(30),
+            query: params.query.unwrap_or_default().to_lowercase(),
+        };
+        ensure!(
+            (1..=100).contains(&filter.limit) && filter.query.len() <= 256,
+            "TURN_FILTER_INVALID"
+        );
+        let record = self.require_owned_session(caller, id)?;
+        // Hold the baseline through a long batch even if it evicts the ring entry.
+        let previous = if let Some(cursor) = &params.since_cursor {
+            self.live.lock().await.get(id).and_then(|s| {
+                s.last_states
+                    .iter()
+                    .find(|state| filter.cursor(state) == *cursor)
+                    .cloned()
+            })
+        } else {
+            None
+        };
+        let (outcomes, state) = if params.steps.is_empty() {
+            let _active = self.begin_active_op(id);
+            self.ensure_running(&record).await?;
+            let state = self.refresh_state(id).await?;
+            self.store.touch_session_activity(id, Some(&state.url))?;
+            (vec![], state)
+        } else {
+            let (outcomes, state, _, _) = self
+                .run_steps(
+                    caller,
+                    id,
+                    ActBatchParams {
+                        steps: params.steps,
+                        stop_on_error: true,
+                        max_duration_ms: params.max_duration_ms,
+                    },
+                )
+                .await?;
+            (outcomes, state)
+        };
+        let failed = outcomes.iter().find(|s| s.status != "SUCCEEDED");
+        let mut result = json!({"succeeded":failed.is_none(),
+            "completed":outcomes.len()-usize::from(failed.is_some()),
+            "view":filter.view(&state,previous.as_deref(),params.since_cursor.is_some()),
+            "durationMs":before.elapsed().as_millis()});
+        if let Some(step) = failed {
+            let reason = step.error.as_deref().unwrap_or_default();
+            let code = match reason {
+                "target revision is stale"
+                | "target reference is stale, unknown, or not actionable" => "STALE_TARGET",
+                s if !s.is_empty()
+                    && s.len() <= 80
+                    && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') =>
+                {
+                    s
+                }
+                _ => "STEP_FAILED",
+            };
+            result["failed"] =
+                json!({"index":step.index,"code":code,"durationMs":step.duration_ms});
+        }
+        Ok(result)
+    }
+}

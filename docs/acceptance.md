@@ -29,3 +29,7 @@ cargo metadata 确认 4 个包和 4 个二进制。cargo tree 无 tonic、prost�
 同一 macOS 环境使用 release 二进制分别启动 A、B、C，两个浏览器节点共用 TOML，独立数据目录。执行 tests/accept.sh 通过，包括 130 项 Rust 测试、10 组原有浏览器回归及 tests/fleet.py。另一次独立执行 tests/fleet.py 也通过。全量执行中 B 与 C 同时过屏障耗时 1024 ms，B 登录态迁往 C 并继续操控耗时 1092 ms。通过 A 到 B 的回环 HTTPS 长连接各测 10 次，observe diff 中位数 5.8 ms，act hover 中位数 16.0 ms。站点服务端验证 HttpOnly Cookie，前端验证 localStorage。回执丢失用测试库回退 A 的路由记录模拟，C 已占满 2 个名额，重试取得同一会话。
 
 [结构化结果](fleet-release.json) 还记录了探测超时、停机切换、接管、加密套件、批量动作与 stdio bridge。仅覆盖受控回环站点，未验证跨机公网时延、异构系统 Profile 兼容性或第三方登录策略。
+
+## 原生 Rust SDK 和 Agent 单轮执行
+
+tests/accept.sh 全量通过。服务端 131 项、独立 SDK 1 项 Rust 测试通过，无忽略。单机 10 个阶段、双节点和 Agent 集成测试均通过。SDK 以 A 的证书和令牌并行观察 B、C，单机及 A 均通过 browser_turn 调用。真实 Chrome 验证覆盖 clear、fill、提交、按标题等待、同名拒绝、敏感字段省略、游标重建，以及失败后停止和读取实时状态。见[30 轮性能对照](agent-performance.md)和[验收结果](agent-release.json)。

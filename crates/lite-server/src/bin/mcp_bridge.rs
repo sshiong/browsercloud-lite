@@ -179,7 +179,7 @@ mod tests {
         .unwrap();
         let parsed: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(parsed["id"], 7);
-        assert_eq!(parsed["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(parsed["result"]["tools"].as_array().unwrap().len(), 11);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

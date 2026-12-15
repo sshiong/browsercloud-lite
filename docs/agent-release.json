@@ -1,0 +1,172 @@
+{
+  "platform": "macOS arm64",
+  "browser": "Google Chrome 159.0.8154.59",
+  "rust": "1.97.0",
+  "build": "release",
+  "baseline_commit": "7f62870e2028649ad5266f05acf0813dff8f570e",
+  "before": {
+    "tree_batch": {
+      "samples": 30,
+      "initial_response_bytes": 45530,
+      "p50_ms": 302.12,
+      "p95_ms": 317.92,
+      "response_bytes_median": 45679.5,
+      "requests": 3,
+      "server_cpu_ms_per_turn": 27.67
+    }
+  },
+  "after": {
+    "tree_batch": {
+      "samples": 30,
+      "initial_response_bytes": 45529,
+      "p50_ms": 122.38,
+      "p95_ms": 137.57,
+      "response_bytes_median": 45676.0,
+      "requests": 3,
+      "server_cpu_ms_per_turn": 18.67
+    },
+    "turn": {
+      "samples": 30,
+      "initial_response_bytes": 2319,
+      "p50_ms": 100.45,
+      "p95_ms": 120.82,
+      "response_bytes_median": 194.0,
+      "requests": 1,
+      "server_cpu_ms_per_turn": 13.67
+    },
+    "rust_sdk": {
+      "model_bytes_median": 94,
+      "p50_ms": 100.102,
+      "p95_ms": 116.407,
+      "samples": 30
+    },
+    "checks": {
+      "ambiguous": true,
+      "timeout_fresh": true,
+      "masked": true,
+      "cursor_reset": true,
+      "mcp": true
+    }
+  },
+  "acceptance": {
+    "rust_tests_passed": 132,
+    "single_node_stages": [
+      "screen",
+      "motion",
+      "files",
+      "warm",
+      "diff",
+      "batch",
+      "profile",
+      "grants",
+      "idle",
+      "proxy"
+    ],
+    "fleet": {
+      "build": "release",
+      "warm_ready": true,
+      "parallel": {
+        "nodes": [
+          "B",
+          "C"
+        ],
+        "barrier": true,
+        "elapsed_ms": 822
+      },
+      "capacity_and_region": true,
+      "stdio_bridge": true,
+      "mcp_turn": true,
+      "rust_sdk_parallel": true,
+      "transport": "TLS_AES_256_GCM_SHA384",
+      "loopback_ms": {
+        "observe": {
+          "samples": 10,
+          "median": 3.1,
+          "max": 3.6
+        },
+        "act": {
+          "samples": 10,
+          "median": 16.4,
+          "max": 17.3
+        }
+      },
+      "screen": {
+        "near_takeover": true,
+        "agent_paused": true,
+        "release": true,
+        "remote_denied": true
+      },
+      "diff_batch": true,
+      "migration": {
+        "source": "B",
+        "dest": "C",
+        "source_running": 0,
+        "api_login_status": "UNVERIFIED",
+        "domains_at_risk": [
+          "127.0.0.1"
+        ],
+        "cookies_matched": 1,
+        "local_keys": 1,
+        "http_only": true,
+        "local_storage": true,
+        "checkpoint_files": 167,
+        "login": "confirmed_by_fixture",
+        "continued": true,
+        "elapsed_ms": 1116
+      },
+      "receipt_recovery_at_capacity": true,
+      "timeout": [
+        {
+          "node": "B",
+          "reason": "TIMEOUT"
+        }
+      ],
+      "pinned_no_replay": true,
+      "failover": {
+        "selected": "C",
+        "skipped": [
+          {
+            "node": "B",
+            "reason": "CONNECT_OR_TLS_FAILED"
+          }
+        ],
+        "agent_restart": true
+      },
+      "no_plaintext_in_config_or_service_db": true,
+      "passed": true
+    },
+    "agent_repeat": {
+      "tree_batch": {
+        "samples": 20,
+        "initial_response_bytes": 45529,
+        "p50_ms": 117.19,
+        "p95_ms": 129.04,
+        "response_bytes_median": 45673.5,
+        "requests": 3,
+        "server_cpu_ms_per_turn": 18.0
+      },
+      "turn": {
+        "samples": 20,
+        "initial_response_bytes": 2319,
+        "p50_ms": 100.4,
+        "p95_ms": 103.17,
+        "response_bytes_median": 194.0,
+        "requests": 1,
+        "server_cpu_ms_per_turn": 13.5
+      },
+      "rust_sdk": {
+        "model_bytes_median": 94,
+        "p50_ms": 100.4465,
+        "p95_ms": 102.613,
+        "samples": 20
+      },
+      "checks": {
+        "ambiguous": true,
+        "timeout_fresh": true,
+        "masked": true,
+        "cursor_reset": true,
+        "mcp": true
+      }
+    }
+  }
+}

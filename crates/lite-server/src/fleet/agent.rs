@@ -102,6 +102,7 @@ pub(super) fn router(config: Config, data: &std::path::Path) -> Result<Router> {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .tcp_nodelay(true)
             .pool_idle_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(5))
@@ -305,6 +306,7 @@ impl Fleet {
             "navigate"
                 | "act"
                 | "act-batch"
+                | "turn"
                 | "wait"
                 | "observe"
                 | "screenshot"
@@ -316,7 +318,7 @@ impl Fleet {
         }
         let seconds = match op {
             "wait" => 3610,
-            "act-batch" => 200,
+            "act-batch" | "turn" => 200,
             "profile" => 180,
             _ => 50,
         };

@@ -1,5 +1,7 @@
 # BrowserCloud Lite
 
+面向 Agent 的 [原生 Rust SDK](sdk/rust/README.md) 支持单机和多节点。REST `POST /api/v1/lite/sessions/{id}/turn` 或 MCP `browser_turn` 可一次完成定位、执行、等待和增量观察。见[实测对照](docs/agent-performance.md)。
+
 多节点部署见 [统一配置与接口](docs/fleet.md)、[TOML 示例](examples/fleet.toml) 和 [双节点实测](docs/fleet-release.json)。以下为未设置 LITE_FLEET_CONFIG 时的单机用法。
 
 独立四 crate 工作区，源自 sshiong/agent-browser-cloud 的 34444ded，包含 d11efbf9、f58bf68a。仅保留 L0，不接入企业 OpenAPI。使用非 root 用户和 Rust stable，运行 cargo build --release -p lite-server。配置绝对路径 CHROMIUM_PATH、私有 LITE_DATA_DIR、LITE_BIND_ADDR（优先于 LITE_PORT，默认回环 8130）。首次启动通过进程环境注入随机 LITE_BOOTSTRAP_TOKEN。只通过受信本机或加密通道使用。

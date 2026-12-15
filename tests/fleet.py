@@ -348,6 +348,19 @@ def run(c, report):
         for s in json.loads(listing)["result"]["structuredContent"]["sessions"]
     } == {"B", "C"}
     report["stdio_bridge"] = True
+    assert (
+        c.mcp("turn", session_id=b, query="Login")["view"]["items"][0]["name"]
+        == "Login"
+    )
+    report["mcp_turn"] = True
+    if os.getenv("SDK_TEST"):
+        subprocess.run(
+            ["sdk/rust/target/release/examples/agent"],
+            env=dict(bridge_env, TEST_SESSION_B=b, TEST_SESSION_C=other),
+            check=True,
+            timeout=20,
+        )
+        report["rust_sdk_parallel"] = True
     # Measure full round trips via A with a live TLS connection and no navigation.
     conn = http.client.HTTPSConnection(
         "127.0.0.1",

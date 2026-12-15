@@ -570,11 +570,16 @@ struct EvaluatedTarget {
     visibility_reason: Option<String>,
 }
 
+type SnapshotSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type SnapshotPool = Arc<Mutex<HashMap<String, (String, SnapshotSocket)>>>;
+
 /// 基于真实 Chrome DevTools Protocol 的基础 State Collector。
 ///
 /// 只连接 Browser Node 内部回环地址，不将 CDP 暴露给 Agent 或客户端。
 #[derive(Clone, Default)]
 pub struct CdpStateCollector {
+    snapshot_pool: SnapshotPool,
     endpoints: Arc<RwLock<HashMap<String, String>>>,
     cursors: Arc<Mutex<HashMap<String, CollectorCursor>>>,
     target_registries: Arc<Mutex<HashMap<String, TargetRegistry>>>,
@@ -778,6 +783,7 @@ impl CdpStateCollector {
             monitor.abort();
         }
         self.last_states.write().await.remove(session_id);
+        self.snapshot_pool.lock().await.remove(session_id);
     }
 
     /// 启动持续、只读的 CDP Browser/Network 活动观察器。
@@ -2120,10 +2126,41 @@ impl CdpStateCollector {
         )
         .await
         .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
-        let requested_root = serde_json::to_string(&root_selector)?;
-        let response_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        let document_identity =
-            Self::query_document_identity(&mut socket, 3, response_deadline).await?;
+        Self::read_snapshot(&mut socket, root_selector).await
+    }
+
+    // A checked-out socket is returned only after both document identity checks.
+    // Cancellation, tab changes and CDP errors discard it with any pending replies.
+    async fn pooled_page(&self, id: &str, url: &str) -> anyhow::Result<EvaluatedPageState> {
+        let cached = self.snapshot_pool.lock().await.remove(id);
+        if let Some((target, mut socket)) = cached.filter(|(target, _)| target == url) {
+            match Self::read_snapshot(&mut socket, None).await {
+                Ok(page) => {
+                    self.snapshot_pool
+                        .lock()
+                        .await
+                        .insert(id.to_owned(), (target, socket));
+                    return Ok(page);
+                }
+                Err(e) if e.is::<tokio_tungstenite::tungstenite::Error>() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let (mut socket, _) = timeout(
+            Duration::from_secs(3),
+            tokio_tungstenite::connect_async_with_config(url, None, true),
+        )
+        .await??;
+        let page = Self::read_snapshot(&mut socket, None).await?;
+        self.snapshot_pool
+            .lock()
+            .await
+            .insert(id.to_owned(), (url.to_owned(), socket));
+        Ok(page)
+    }
+
+    fn snapshot_request(root_selector: Option<&str>) -> String {
+        let requested_root = serde_json::to_string(&root_selector).expect("string or null");
         let expression = r#"
             (() => {
               const requestedRoot = __REQUESTED_ROOT__;
@@ -2547,12 +2584,24 @@ impl CdpStateCollector {
                 "awaitPromise": true
             }
         });
-        tokio::time::timeout_at(
-            response_deadline,
-            socket.send(Message::Text(request.to_string())),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP Runtime.evaluate timed out"))??;
+        request.to_string()
+    }
+
+    async fn read_snapshot(
+        socket: &mut SnapshotSocket,
+        root_selector: Option<&str>,
+    ) -> anyhow::Result<EvaluatedPageState> {
+        static FULL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let payload = if root_selector.is_none() {
+            FULL.get_or_init(|| Self::snapshot_request(None)).clone()
+        } else {
+            Self::snapshot_request(root_selector)
+        };
+        let response_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let document_identity = Self::query_document_identity(socket, 3, response_deadline).await?;
+        tokio::time::timeout_at(response_deadline, socket.send(Message::Text(payload)))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP Runtime.evaluate timed out"))??;
         while let Some(message) = tokio::time::timeout_at(response_deadline, socket.next())
             .await
             .map_err(|_| anyhow::anyhow!("CDP Runtime.evaluate timed out"))?
@@ -2565,7 +2614,7 @@ impl CdpStateCollector {
             let Message::Text(text) = message else {
                 continue;
             };
-            let response: serde_json::Value = serde_json::from_str(&text)?;
+            let mut response: serde_json::Value = serde_json::from_str(&text)?;
             if response.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
                 continue;
             }
@@ -2573,8 +2622,8 @@ impl CdpStateCollector {
                 anyhow::bail!("CDP Runtime.evaluate failed: {error}");
             }
             let value = response
-                .pointer("/result/result/value")
-                .cloned()
+                .pointer_mut("/result/result/value")
+                .map(serde_json::Value::take)
                 .ok_or_else(|| anyhow::anyhow!("CDP response has no by-value result"))?;
             let mut evaluated: EvaluatedPageState = serde_json::from_value(value)?;
             if let Some(error) = evaluated.error.as_deref() {
@@ -2585,7 +2634,7 @@ impl CdpStateCollector {
                 "CDP Runtime.evaluate timed out"
             );
             let current_identity =
-                Self::query_document_identity(&mut socket, 4, response_deadline).await?;
+                Self::query_document_identity(socket, 4, response_deadline).await?;
             anyhow::ensure!(
                 current_identity == document_identity,
                 SnapshotFailure("DOCUMENT_CHANGED", "CDP document changed during snapshot")
@@ -4130,9 +4179,37 @@ impl CdpStateCollector {
         force_state_version: bool,
         force_target_revision: bool,
     ) -> anyhow::Result<CurrentState> {
+        self.collect_bound(session_id, force_state_version, force_target_revision, None)
+            .await
+    }
+
+    /// Return the very page used for geometry. A second /json/list can
+    /// otherwise bind the mouse to a different tab after a focus change.
+    pub async fn collect_for_input(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<(CurrentState, String)> {
+        let mut page = String::new();
+        let state = self
+            .collect_bound(session_id, false, false, Some(&mut page))
+            .await?;
+        Ok((state, page))
+    }
+
+    async fn collect_bound(
+        &self,
+        session_id: &str,
+        force_state_version: bool,
+        force_target_revision: bool,
+        binding: Option<&mut String>,
+    ) -> anyhow::Result<CurrentState> {
         let collection_lock = self.collection_lock(session_id).await?;
         let _collection_guard = collection_lock.lock().await;
         let mut tab_snapshot = self.tab_snapshot(session_id).await?;
+        let reuse = binding.is_some();
+        if let Some(ws) = binding {
+            ws.clone_from(&tab_snapshot.active_websocket_url);
+        }
         let (native_dialogs, native_dialog_evidence_fresh) = self
             .native_dialog_snapshot(session_id, &tab_snapshot.tabs)
             .await;
@@ -4152,8 +4229,17 @@ impl CdpStateCollector {
                 )
                 .await;
         }
-        let mut page = match self.evaluate_page(&tab_snapshot.active_websocket_url).await {
+        let snapshot = if reuse {
+            self.pooled_page(session_id, &tab_snapshot.active_websocket_url)
+                .await
+        } else {
+            self.evaluate_page(&tab_snapshot.active_websocket_url).await
+        };
+        let mut page = match snapshot {
             Ok(page) => page,
+            Err(error) if snapshot_failure_reason(&error) == "DOCUMENT_CHANGED" => {
+                return Err(error)
+            }
             Err(error) => {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
                 loop {
@@ -4304,9 +4390,11 @@ impl CdpStateCollector {
             target_revision,
             targets: registry_targets,
         };
-        let targets = Self::canonical_targets(&registry)
+        let mut ordered: Vec<_> = registry.targets.values().collect();
+        ordered.sort_unstable_by(|a, b| a.evaluated.path.cmp(&b.evaluated.path));
+        let targets = ordered
             .into_iter()
-            .map(|(_, _, interactive)| interactive)
+            .map(|entry| entry.interactive.clone())
             .collect();
         let opaque_frames = page
             .opaque_frames

@@ -1,4 +1,4 @@
-//! Native Rust MCP Streamable HTTP (JSON-RPC 2.0) and converged 10-tool catalog for L0 Lite.
+//! Native Rust MCP Streamable HTTP (JSON-RPC 2.0) and converged catalog for L0 Lite.
 
 use crate::rest::authorize;
 pub use crate::rest::build_router;
@@ -154,6 +154,12 @@ async fn dispatch_mcp_tool(
             let session_id = require_session_id(&args)?;
             let params: ActionStepParams = serde_json::from_value(args)?;
             Ok(json_text(rt.act(caller, &session_id, params).await?))
+        }
+        "browser_turn" => {
+            let id = require_session_id(&args)?;
+            Ok(json_text(
+                rt.turn(caller, &id, serde_json::from_value(args)?).await?,
+            ))
         }
         "browser_act_batch" => {
             let session_id = require_session_id(&args)?;
@@ -472,6 +478,21 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                     "hibernate": { "type": "boolean", "default": true }
                 }
             }
+        }),
+        json!({
+            "name":"browser_turn",
+            "description":"Run 0-20 ordered steps and return a compact view in one call. Use target ID or an exact unique locator {role,name}. Empty steps observe. Pass the last view.cursor as since_cursor for changes. On failure inspect failed.index before continuing.",
+            "inputSchema":{"type":"object","required":["session_id"],"properties":{
+                "session_id":{"type":"string"},"since_cursor":{"type":"string"},"query":{"type":"string"},
+                "limit":{"type":"integer","minimum":1,"maximum":100},"max_duration_ms":{"type":"integer","maximum":180000},
+                "steps":{"type":"array","maxItems":20,"items":{"type":"object","required":["action"],"properties":{
+                    "action":{"type":"string","description":"click, type, fill, press_key, scroll, wait, or another browser_act action"},
+                    "locator":{"type":"object","required":["role","name"],"properties":{"role":{"type":"string"},"name":{"type":"string"}}},
+                    "target":{"type":"string"},"value":{"type":"string"},"value_ref":{"type":"string"},"key":{"type":"string"},
+                    "duration_ms":{"type":"integer"},"delta_y":{"type":"integer"},
+                    "wait":{"type":"object","description":"e.g. {mode: app_condition, title_contains: Done, timeout_ms: 2000}"}
+                }}}
+            }}
         }),
     ]
 }

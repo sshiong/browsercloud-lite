@@ -3,7 +3,7 @@
 //! 负责管理桌面输入，包括鼠标、键盘和触控。
 
 use async_trait::async_trait;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -120,23 +120,6 @@ struct CdpSocket {
     url: String,
     stream: WsStream,
     next_id: i64,
-}
-
-enum CdpSendError {
-    TransportClosed(anyhow::Error),
-    Other(anyhow::Error),
-}
-
-impl CdpSendError {
-    fn is_transport_closed(&self) -> bool {
-        matches!(self, Self::TransportClosed(_))
-    }
-
-    fn into_anyhow(self) -> anyhow::Error {
-        match self {
-            Self::TransportClosed(error) | Self::Other(error) => error,
-        }
-    }
 }
 
 /// 通过 Browser Node 内部 CDP 连接执行真实输入。
@@ -305,6 +288,33 @@ impl CdpDesktopInput {
         Ok(())
     }
 
+    /// Use the Chromium editor command directly. Synthetic Ctrl+A without
+    /// a physical key code can insert "a" or leave the old selection unchanged.
+    pub async fn select_all(&self, sequence: u64) -> anyhow::Result<()> {
+        let mut ledger = self.ledger.lock().await;
+        if !Self::validate_sequence(&ledger, sequence)? {
+            return Ok(());
+        }
+        let modifiers = if cfg!(target_os = "macos") { 4 } else { 2 };
+        let key = InputKey::Character("a".to_owned());
+        self.send(
+            "Input.dispatchKeyEvent",
+            serde_json::json!({
+                "type":"rawKeyDown","key":"a","code":"KeyA","windowsVirtualKeyCode":65,
+                "modifiers":modifiers,"commands":["selectAll"]
+            }),
+        )
+        .await?;
+        ledger.press_key(key.clone());
+        self.send("Input.dispatchKeyEvent",serde_json::json!({
+            "type":"keyUp","key":"a","code":"KeyA","windowsVirtualKeyCode":65,"modifiers":modifiers
+        })).await?;
+        ledger.release_key(&key);
+        ledger.last_sequence = sequence;
+        self.mark_activity().await;
+        Ok(())
+    }
+
     fn input_key_name(key: &InputKey) -> anyhow::Result<String> {
         match key {
             InputKey::Shift => Ok("Shift".into()),
@@ -410,91 +420,77 @@ impl CdpDesktopInput {
     async fn send(&self, method: &str, params: serde_json::Value) -> anyhow::Result<()> {
         let websocket_url = self.websocket_url.read().await.clone();
         let mut connection = self.connection.lock().await;
-        if connection
-            .as_ref()
-            .is_some_and(|active| active.url != websocket_url)
-        {
-            *connection = None;
-        }
-        if let Some(active) = connection.as_mut() {
-            match Self::send_on_socket(active, method, &params).await {
-                Ok(()) => return Ok(()),
-                Err(error) if error.is_transport_closed() => {
-                    // The page target or an idle DevTools connection closed between actions;
-                    // drop the dead socket and reconnect once on a clean session.
-                    *connection = None;
-                }
-                Err(error) => {
-                    *connection = None;
-                    return Err(error.into_anyhow());
+        // Only replace sockets known dead BEFORE dispatch. A missing ACK
+        // after send cannot distinguish a lost command from a lost reply.
+        // Taking the connection also discards it on cancellation.
+        let mut active = match connection.take() {
+            Some(mut active) if active.url == websocket_url => {
+                if matches!(
+                    active.stream.next().now_or_never(),
+                    Some(None | Some(Err(_) | Ok(Message::Close(_))))
+                ) {
+                    Self::open_socket(websocket_url).await?
+                } else {
+                    active
                 }
             }
-        }
+            _ => Self::open_socket(websocket_url).await?,
+        };
+        timeout(
+            Duration::from_secs(3),
+            Self::send_on_socket(&mut active, method, &params),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("INPUT_ACK_UNKNOWN"))??;
+        *connection = Some(active);
+        Ok(())
+    }
+
+    async fn open_socket(url: String) -> anyhow::Result<CdpSocket> {
         let (stream, _) = timeout(
             Duration::from_secs(3),
-            tokio_tungstenite::connect_async(&websocket_url),
+            tokio_tungstenite::connect_async_with_config(&url, None, true),
         )
         .await
         .map_err(|_| anyhow::anyhow!("CDP input connection timed out"))??;
-        let mut active = CdpSocket {
-            url: websocket_url,
+        Ok(CdpSocket {
+            url,
             stream,
             next_id: 1,
-        };
-        match Self::send_on_socket(&mut active, method, &params).await {
-            Ok(()) => {
-                *connection = Some(active);
-                Ok(())
-            }
-            Err(error) => Err(error.into_anyhow()),
-        }
+        })
     }
 
     async fn send_on_socket(
         active: &mut CdpSocket,
         method: &str,
         params: &serde_json::Value,
-    ) -> Result<(), CdpSendError> {
-        let request_id = active.next_id;
-        active.next_id = active.next_id.checked_add(1).unwrap_or(1);
+    ) -> anyhow::Result<()> {
+        let id = active.next_id;
+        active.next_id = id.checked_add(1).unwrap_or(1);
         active
             .stream
             .send(Message::Text(
-                serde_json::json!({"id": request_id, "method": method, "params": params})
-                    .to_string(),
+                serde_json::json!({"id":id,"method":method,"params":params}).to_string(),
             ))
             .await
-            .map_err(|error| CdpSendError::TransportClosed(error.into()))?;
-        while let Some(message) = timeout(Duration::from_secs(3), active.stream.next())
-            .await
-            .map_err(|_| CdpSendError::Other(anyhow::anyhow!("CDP input command timed out")))?
-        {
+            .map_err(|_| anyhow::anyhow!("INPUT_ACK_UNKNOWN"))?;
+        while let Some(Ok(message)) = active.stream.next().await {
             match message {
-                Ok(Message::Text(text)) => {
+                Message::Text(text) => {
                     let response: serde_json::Value = serde_json::from_str(&text)
-                        .map_err(|error| CdpSendError::Other(error.into()))?;
-                    if response.get("id").and_then(serde_json::Value::as_i64) != Some(request_id) {
+                        .map_err(|_| anyhow::anyhow!("INPUT_ACK_UNKNOWN"))?;
+                    if response["id"] != id {
                         continue;
                     }
-                    if let Some(error) = response.get("error") {
-                        return Err(CdpSendError::Other(anyhow::anyhow!(
-                            "CDP input command failed: {error}"
-                        )));
-                    }
+                    anyhow::ensure!(response.get("error").is_none(), "INPUT_REJECTED");
+                    anyhow::ensure!(response.get("result").is_some(), "INPUT_ACK_UNKNOWN");
                     return Ok(());
                 }
-                Ok(Message::Close(_)) => {
-                    return Err(CdpSendError::TransportClosed(anyhow::anyhow!(
-                        "CDP websocket closed before input acknowledgement"
-                    )));
-                }
-                Ok(_) => continue,
-                Err(error) => return Err(CdpSendError::TransportClosed(error.into())),
+                Message::Close(_) => break,
+                _ => continue,
             }
         }
-        Err(CdpSendError::TransportClosed(anyhow::anyhow!(
-            "CDP websocket closed before input acknowledgement"
-        )))
+        anyhow::bail!("INPUT_ACK_UNKNOWN")
     }
 
     async fn mark_activity(&self) {
@@ -873,9 +869,9 @@ mod tests {
         let websocket_address = websocket_listener.local_addr().unwrap();
         let (sender, mut receiver) = mpsc::channel(8);
         let websocket_task = tokio::spawn(async move {
-            for _ in 0..7 {
-                let (stream, _) = websocket_listener.accept().await.unwrap();
-                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (stream, _) = websocket_listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for id in 1..=7 {
                 let Message::Text(request) = socket.next().await.unwrap().unwrap() else {
                     panic!("expected CDP text command");
                 };
@@ -883,7 +879,7 @@ mod tests {
                 sender.send(request).await.unwrap();
                 socket
                     .send(Message::Text(
-                        serde_json::json!({"id": 1, "result": {}}).to_string(),
+                        serde_json::json!({"id": id, "result": {}}).to_string(),
                     ))
                     .await
                     .unwrap();
@@ -974,9 +970,9 @@ mod tests {
         let websocket_address = websocket_listener.local_addr().unwrap();
         let (sender, mut receiver) = mpsc::channel(4);
         let websocket_task = tokio::spawn(async move {
-            for _ in 0..4 {
-                let (stream, _) = websocket_listener.accept().await.unwrap();
-                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (stream, _) = websocket_listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for id in 1..=4 {
                 let Message::Text(request) = socket.next().await.unwrap().unwrap() else {
                     panic!("expected CDP text command");
                 };
@@ -986,7 +982,7 @@ mod tests {
                     .unwrap();
                 socket
                     .send(Message::Text(
-                        serde_json::json!({"id": 1, "result": {}}).to_string(),
+                        serde_json::json!({"id": id, "result": {}}).to_string(),
                     ))
                     .await
                     .unwrap();
@@ -1047,9 +1043,9 @@ mod tests {
         let old_address = old_listener.local_addr().unwrap();
         let (old_sender, mut old_receiver) = mpsc::channel(2);
         let old_task = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (stream, _) = old_listener.accept().await.unwrap();
-                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (stream, _) = old_listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for id in 1..=2 {
                 let Message::Text(request) = socket.next().await.unwrap().unwrap() else {
                     panic!("expected old-page CDP command");
                 };
@@ -1057,7 +1053,7 @@ mod tests {
                 old_sender.send(request.clone()).await.unwrap();
                 socket
                     .send(Message::Text(
-                        serde_json::json!({"id": request["id"], "result": {}}).to_string(),
+                        serde_json::json!({"id": id, "result": {}}).to_string(),
                     ))
                     .await
                     .unwrap();
@@ -1162,6 +1158,38 @@ mod tests {
         assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!input.ledger_snapshot().await.has_any_input());
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lost_ack_does_not_replay_insert_text() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                .await
+                .unwrap();
+            let command = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(command.contains("Input.insertText"));
+            ws.close(None).await.unwrap();
+            assert!(timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err());
+        });
+        let input = CdpDesktopInput {
+            websocket_url: Arc::new(RwLock::new(format!("ws://{address}/devtools/page/1"))),
+            connection: Arc::new(Mutex::new(None)),
+            ledger: Arc::new(Mutex::new(InputLedger::default())),
+            last_activity: Arc::new(Mutex::new(Instant::now())),
+        };
+        input.mouse_move(0, 0, 1).await.unwrap();
+        assert_eq!(
+            input.insert_text("test", 2).await.unwrap_err().to_string(),
+            "INPUT_ACK_UNKNOWN"
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

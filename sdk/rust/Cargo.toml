@@ -1,0 +1,19 @@
+[package]
+name = "browsercloud-agent"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Asynchronous Rust SDK for BrowserCloud Lite agents"
+
+# Keep the SDK independent of server, SQLite and Chromium dependencies.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
