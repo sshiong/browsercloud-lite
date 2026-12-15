@@ -5,10 +5,12 @@ stage=sys.argv[1]
 page=b'''<title>fixture</title><style>body{height:2400px;margin:0}button{width:120px;height:60px}i{position:absolute;width:40px;height:40px;background:red;animation:go 1s linear infinite alternate}@keyframes go{to{transform:translateY(250px)}}</style><button id=b>Press</button><input aria-label=editor><i></i><script>
 b.onclick=()=>document.body.style.background=document.body.style.background=='blue'?'lime':'blue'
 let log=[];for(let k of ['keydown','keyup','mousedown','mouseup','click','mousemove'])addEventListener(k,e=>{if(k=='mousemove'&&!e.buttons)return;log.push(k+':'+(e.key||[e.clientX,e.clientY]));document.title=log.join('|')})
-</script>'''
+</script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a>'''
 class Handler(http.BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
+    if self.path=='/fixture':
+        self.send_response(200);self.send_header('Content-Disposition','attachment; filename="../sample.txt"');self.end_headers();self.wfile.write(b'synthetic-download');return
     self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(page)
 srv=http.ThreadingHTTPServer(('127.0.0.1',0),Handler)
 threading.Thread(target=srv.serve_forever,daemon=True).start()
@@ -48,6 +50,25 @@ def test():
     except OSError:time.sleep(.05)
  assert results['health']=='UP'
  a=create();v=observe(a);button=target(v,'button');assert button and target(v,'textbox');results['observe']=True
+ if stage=='files':
+    folder=pathlib.Path(data)/'inbox'/a.split('/')[-1];folder.mkdir(parents=True)
+    (folder/'ok.txt').write_text('synthetic-upload');(folder/'sym').symlink_to(folder/'ok.txt')
+    dest=next(x['element_id'] for x in v['summary']['targets'] if x.get('control_type')=='file')
+    def upload(name,status=200):return call(a+'/files',dict(op='upload',name=name,target=dest),status)
+    upload('../ok.txt',400);upload('sym',422)
+    with open(folder/'large','wb') as f:f.truncate(9<<20)
+    upload('large',429);upload('ok.txt')
+    assert observe(a)['summary']['title']=='synthetic-upload'
+    call(a+'/act',dict(action='click',target=target(v,'link')))
+    for _ in range(40):
+        items=call(a+'/files',dict(op='list'))['downloads']
+        if items:break
+        time.sleep(.1)
+    item=next(iter(items))
+    b=create();call(b+'/files',dict(op='read',id=item),404)
+    assert base64.b64decode(call(a+'/files',dict(op='read',id=item))['bytesBase64'])==b'synthetic-download'
+    call(a+'/files',dict(op='read',id=item),404)
+    results.update(upload=True,download=True,quota=True,isolated=True)
  if stage=='motion':
     t=time.monotonic();click(a);results['click_ms']=round(1000*(time.monotonic()-t),2)
     r=call(a+'/act',dict(action='drag',target=button,delta_x=137,delta_y=81,duration_ms=240))
@@ -94,6 +115,7 @@ def test():
 with tempfile.TemporaryDirectory() as data:
  env=dict(os.environ,LITE_DATA_DIR=data,LITE_BOOTSTRAP_TOKEN=headers['Authorization'][7:],CHROMIUM_PATH=os.getenv('CHROMIUM_PATH','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),LITE_BIND_ADDR=addr,LITE_PORT=str(port),LITE_MAX_SESSIONS='2',LITE_WARM_POOL_SIZE='0',LITE_IDLE_TIMEOUT_SECONDS='30')
  start=time.monotonic()
+ env['LITE_UPLOAD_ROOT']=data+'/inbox'
  p=subprocess.Popen(['target/'+os.getenv('BUILD','debug')+'/browsercloud-lite'],env=env,stdout=subprocess.DEVNULL)
  try:test();results['passed']=True
  except Exception:results['passed']=False;raise

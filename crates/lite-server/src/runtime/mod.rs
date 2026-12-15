@@ -1,6 +1,7 @@
 //! Multi-browser L0 Lite Session Manager built directly on Rust Browser Runtime crates.
 
 mod actions;
+pub(crate) mod files;
 mod network_policy;
 mod profiles;
 pub(crate) mod screen;
@@ -274,6 +275,7 @@ struct WarmInstance {
 }
 
 struct LiveSessionState {
+    files: Arc<files::Transfers>,
     control: Arc<Mutex<()>>,
     runtime_key: String,
     cdp_endpoint: String,
@@ -1184,12 +1186,15 @@ impl LiteRuntime {
                 .start_native_dialog_monitor(&record.session_id)
                 .await;
             let input = Arc::new(CdpDesktopInput::connect(&cdp_endpoint).await?);
+            let files =
+                Arc::new(files::Transfers::start(&self.config.data_dir, &cdp_endpoint).await?);
 
             {
                 let mut live = self.live.lock().await;
                 live.insert(
                     record.session_id.clone(),
                     LiveSessionState {
+                        files,
                         control: Default::default(),
                         runtime_key,
                         cdp_endpoint,

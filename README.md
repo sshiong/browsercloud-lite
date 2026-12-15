@@ -13,3 +13,9 @@
 tests/smoke.py 仅作本机验收，需 Python 3 和 websockets 16。每次用独立临时目录和随机凭据。
 
 POST /act 支持 action 为 hover、click、drag，target 使用 element_id。duration_ms 默认分别为 80、64、240，最长 5000。拖动提供 end_target 或 delta_x、delta_y，移动采用平滑插值。
+
+## 临时文件
+
+POST /files 仅允许运行会话的创建 Token 或管理员。上传用 {"op":"upload","name":"ok.txt","target":"元素 ID"}。运维方在 LITE_UPLOAD_ROOT 绝对路径下，按 sessionId 建目录，放置允许读取的普通文件，父路径由可信用户管理。文件名只允许 ASCII 字母、数字、点、下划线和短横线，最长 128，禁止点开头、符号链接及多重硬链接。每次启动最多暂存 4 个，各 8 MiB。原件由调用方管理。
+
+{"op":"list"} 返回 downloads 的 ID 到字节数映射。{"op":"read","id":"下载 ID"} 一次性领取 bytesBase64，响应丢失需重新下载。忽略网页文件名，按 CDP GUID 存放。运行期最多 4 个在途或未领取下载，各 8 MiB，按进度事件取消超额项，瞬时写入可超限，硬限制需要文件系统配额。正常停止或休眠清理临时文件，服务遭强杀后需清理残留 transfer-* 目录。文件功能面向 macOS/Linux。

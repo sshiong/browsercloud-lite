@@ -25,6 +25,8 @@ name = "browsercloud-bench"
 path = "src/bin/bench.rs"
 
 [dependencies]
+rustix = {version="1",features=["fs"]}
+tempfile = "3"
 runtime-supervisor = { path = "../runtime-supervisor" }
 input-sandbox = { path = "../input-sandbox" }
 state-collector = { path = "../state-collector" }
