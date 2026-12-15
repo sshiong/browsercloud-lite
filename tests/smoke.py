@@ -1,224 +1,522 @@
 """Local acceptance only. Python 3 + websockets, no runtime dependency."""
+
 import http.server as http, threading, os, secrets, tempfile, urllib.request as u, urllib.error, signal, time, json, subprocess, sys, socket, statistics, pathlib, base64
 from websockets.sync.client import connect
-stage=sys.argv[1]
-page=b'''<title>fixture</title><style>body{height:2400px;margin:0}button{width:120px;height:60px}i{position:absolute;width:40px;height:40px;background:red;animation:go 1s linear infinite alternate}@keyframes go{to{transform:translateY(250px)}}</style><button id=b>Press</button><input aria-label=editor><i></i><script>
+
+stage = sys.argv[1]
+page = b"""<title>fixture</title><style>body{height:2400px;margin:0}button{width:120px;height:60px}i{position:absolute;width:40px;height:40px;background:red;animation:go 1s linear infinite alternate}@keyframes go{to{transform:translateY(250px)}}</style><button id=b>Press</button><input aria-label=editor><i></i><script>
 if(document.cookie.includes('fixture=on')&&localStorage.fixture=='yes')document.title='restored'
 b.onclick=()=>{document.cookie='fixture=on; max-age=86400';localStorage.fixture='yes';document.body.style.background=document.body.style.background=='blue'?'lime':'blue'}
 let log=[];for(let k of ['keydown','keyup','mousedown','mouseup','click','mousemove'])addEventListener(k,e=>{if(k=='mousemove'&&!e.buttons)return;log.push(k+':'+(e.key||[e.clientX,e.clientY]));document.title=log.join('|')})
-</script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a>'''
+</script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a>"""
+
+
 class Handler(http.BaseHTTPRequestHandler):
- def log_message(self,*args):pass
- def do_GET(self):
-    if self.path=='/fixture':
-        self.send_response(200);self.send_header('Content-Disposition','attachment; filename="../sample.txt"');self.end_headers();self.wfile.write(b'synthetic-download');return
-    self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(page)
-srv=http.ThreadingHTTPServer(('127.0.0.1',0),Handler)
-threading.Thread(target=srv.serve_forever,daemon=True).start()
-origin='http://127.0.0.1:'+str(srv.server_port)
-with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-addr='127.0.0.1:'+str(port)
-root='http://'+addr
-api='/api/v1/lite/sessions'
-headers={'Authorization':'Bearer '+secrets.token_urlsafe(40),'Content-Type':'application/json'}
-results=dict(stage=stage)
-opener=u.build_opener(u.ProxyHandler({}))
-def call(path,data=None,status=200,auth=None,method=None):
- req=u.Request(root+path,None if data is None else json.dumps(data).encode(),auth or headers,method=method)
- try:r=opener.open(req,timeout=60)
- except urllib.error.HTTPError as e:r=e
- raw=r.read()
- if r.code!=status:raise AssertionError((path,r.code,raw[:200] if 'tokens' not in path else 'token error'))
- return json.loads(raw)
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/fixture":
+            self.send_response(200)
+            self.send_header(
+                "Content-Disposition", 'attachment; filename="../sample.txt"'
+            )
+            self.end_headers()
+            self.wfile.write(b"synthetic-download")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(page)
+
+
+srv = http.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+origin = "http://127.0.0.1:" + str(srv.server_port)
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+addr = "127.0.0.1:" + str(port)
+root = "http://" + addr
+api = "/api/v1/lite/sessions"
+headers = {
+    "Authorization": "Bearer " + secrets.token_urlsafe(40),
+    "Content-Type": "application/json",
+}
+results = dict(stage=stage)
+opener = u.build_opener(u.ProxyHandler({}))
+
+
+def call(path, data=None, status=200, auth=None, method=None):
+    req = u.Request(
+        root + path,
+        None if data is None else json.dumps(data).encode(),
+        auth or headers,
+        method=method,
+    )
+    try:
+        r = opener.open(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        r = e
+    raw = r.read()
+    if r.code != status:
+        raise AssertionError(
+            (path, r.code, raw[:200] if "tokens" not in path else "token error")
+        )
+    return json.loads(raw)
+
+
 def create(**params):
- t=time.monotonic()
- r=call(api,dict(start_url=origin,allowed_private_hosts=['127.0.0.1'],**params),201)['session']
- assert r['state']=='RUNNING'
- results.setdefault('create_ms',[]).append(round(1000*(time.monotonic()-t),1))
- return api+'/'+r['sessionId']
+    t = time.monotonic()
+    r = call(
+        api, dict(start_url=origin, allowed_private_hosts=["127.0.0.1"], **params), 201
+    )["session"]
+    assert r["state"] == "RUNNING"
+    results.setdefault("create_ms", []).append(round(1000 * (time.monotonic() - t), 1))
+    return api + "/" + r["sessionId"]
+
+
 def observe(s):
- for _ in range(20):
-    v=call(s+'/observe',{})
-    if {'button','textbox'}<={a['role'] for a in v['summary']['targets']}:return v
-    time.sleep(.1)
- raise AssertionError(str(v)[:350])
-def target(v,role):return next(a['element_id'] for a in v['summary']['targets'] if a['role']==role)
-def click(s,status=200):return call(s+'/act',dict(action='click',target=button),status)
-def mcp(name,s,**params):
- r=call('/mcp',dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name=name,arguments=dict(session_id=s.split('/')[-1],**params))))['result']
- assert not r.get('isError'),r
- return json.loads(r['content'][0]['text'])
+    for _ in range(20):
+        v = call(s + "/observe", {})
+        if {"button", "textbox"} <= {a["role"] for a in v["summary"]["targets"]}:
+            return v
+        time.sleep(0.1)
+    raise AssertionError(str(v)[:350])
+
+
+def target(v, role):
+    return next(a["element_id"] for a in v["summary"]["targets"] if a["role"] == role)
+
+
+def click(s, status=200):
+    return call(s + "/act", dict(action="click", target=button), status)
+
+
+def mcp(name, s, **params):
+    r = call(
+        "/mcp",
+        dict(
+            jsonrpc="2.0",
+            id=1,
+            method="tools/call",
+            params=dict(
+                name=name, arguments=dict(session_id=s.split("/")[-1], **params)
+            ),
+        ),
+    )["result"]
+    assert not r.get("isError"), r
+    return json.loads(r["content"][0]["text"])
+
+
 def test():
- global button
- for i in range(100):
-    try:results['health']=call('/healthz')['status'];break
-    except OSError:time.sleep(.05)
- assert results['health']=='UP'
- if stage=='warm':
-    for _ in range(100):
-        if call('/healthz')['warmPoolReady']==1:break
-        time.sleep(.1)
-    else:raise AssertionError(call('/healthz'))
-    results['ready_ms']=round(1000*(time.monotonic()-start),1)
- a=create();v=observe(a);button=target(v,'button');assert button and target(v,'textbox');results['observe']=True
- if stage=='warm':
-    assert call('/healthz')['warmPoolReady']==0
-    results['warm_ms']=results['create_ms'][0]
-    observe(create());results['cold_ms']=results['create_ms'][1]
-    call(api,{},429)
- if stage=='grants':
-    def issue(agent):
-        token=call('/api/v1/lite/tokens',dict(agentId=agent,label=agent,maxSessions=1),201)['bearerToken']
-        return {**headers,'Authorization':'Bearer '+token}
-    x=issue('one');y=issue('two')
-    call(a+'/close',{})
-    record=call(api,{},201,x)['session'];b=api+'/'+record['sessionId']
-    prof='/api/v1/lite/profiles/'+record['profileId']
-    call(api,{},429,x);call(b+'/observe',{},403,y)
-    assert call(prof+'/open',{})['collaborating']
-    call(b+'/navigate',dict(url=origin),403,x)
-    grant=b+'/network-policy/authorize'
-    call(grant,dict(host='127.0.0.1',mode='once'),403,x)
-    call(grant,dict(host='127.0.0.1',mode='once'))
-    call(b+'/navigate',dict(url=origin),200,x)
-    call(b+'/close',{},200,x)
-    call(b+'/navigate',dict(url=origin),403,x)
-    call(grant,dict(host='127.0.0.1',mode='permanent'))
-    call(b+'/navigate',dict(url=origin),200,x)
-    call(b+'/act',dict(action='click',target=target(observe(b),'button')),200,x)
-    call(b+'/close',{},200,x)
-    call(prof+'/grants/one',method='DELETE');call(prof+'/grants',dict(agentId='two'))
-    call(b+'/observe',{},403,x)
-    c=api+'/'+call(prof+'/open',{},200,y)['session']['sessionId']
-    call(c+'/navigate',dict(url=origin),200,y)
-    assert call(c+'/observe',{},200,y)['summary']['title']=='restored'
-    results.update(quota=True,once=True,permanent=True,regrant=True)
- if stage=='idle':
-    click(a)
-    t=time.monotonic()
-    r=call(a+'/wait',dict(mode='app_condition',title_contains='not-yet',timeout_ms=42000))
-    results['wait_seconds']=round(time.monotonic()-t,2)
-    assert r['reason']=='WAIT_TIMEOUT' and call('/healthz')['runningSessions']==1
-    t=time.monotonic()
-    while call('/healthz')['runningSessions'] and time.monotonic()-t<50:time.sleep(1)
-    assert call(api)['sessions'][0]['state']=='HIBERNATED'
-    results['idle_seconds']=round(time.monotonic()-t,2)
-    assert observe(a)['summary']['title']=='restored'
-    results['wake']=True
- if stage=='profile':
-    import concurrent.futures
-    profile=call(api)['sessions'][0]['profileId']
-    click(a);b=create();observe(b)
-    call(a+'/act',dict(action='open_tab',tab_url=origin),429)
-    def concurrent_op(**params):
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            task=pool.submit(call,a+'/profile',params)
-            time.sleep(.1);observe(b);assert not task.done()
-            return task.result()
-    saved=concurrent_op(action='save')['checkpoint']['checkpointId']
-    assert observe(a)['summary']['title']=='restored'
-    assert concurrent_op(action='restore',checkpoint_id=saved)['restored']
-    assert observe(a)['summary']['title']=='restored'
-    results.update(login=True,parallel=True,tab_limit=True)
-    listing=subprocess.check_output(['ps','-axo','pid=,ppid=,command='],text=True)
-    pid,=[int(line.split()[0]) for line in listing.splitlines() if len(line.split())>2 and line.split()[1]==str(p.pid) and '--user-data-dir='+data+'/profiles/'+profile in line]
-    os.kill(pid,signal.SIGKILL);time.sleep(.4)
-    t=time.monotonic();r=observe(a);results['recovery_ms']=round(1000*(time.monotonic()-t),1)
-    assert r['summary']['title']=='restored'
-    results['crash']=True
- if stage=='batch':
-    editor=target(v,'textbox')
-    steps=[dict(action='click',target=button),dict(action='type',target=editor,value='batched'),dict(action='wait',wait=dict(mode='app_condition',text='batched',timeout_ms=2000)),dict(action='scroll',delta_y=360)]
-    r=mcp('browser_act_batch',a,steps=steps)
-    assert r['succeeded'] and len(r['steps'])==4,r
-    results['step_ms']=[x['durationMs'] for x in r['steps']]
-    bad=call(a+'/act-batch',dict(steps=[dict(action='scroll',delta_y=-360),dict(action='click',target='missing'),steps[0]]))
-    assert not bad['succeeded'] and len(bad['steps'])==2 and bad['steps'][-1]['error'] and bad['steps'][-1]['index']==1
-    limit=call(a+'/act-batch',dict(steps=[dict(action='wait',wait=dict(mode='app_condition',title_contains='never'))],max_duration_ms=350))
-    assert limit['steps'][0]['status']=='TIMED_OUT' and limit['durationMs']<1000,limit
-    results.update(failed_index=1,timeout_ms=limit['durationMs'])
- if stage=='diff':
-    editor=target(v,'textbox')
-    mcp('browser_act',a,action='fill',target=editor,value='delta')
-    d=mcp('browser_observe',a,mode='diff',since_cursor=v['stateCursor'])
-    assert not d['fullRequired'] and any(x['element_id']==editor and x['value']=='delta' for x in d['diff']['upserted_targets']),str(d)[:400]
-    for _ in range(5):click(a)
-    expired=call(a+'/observe',dict(mode='diff',since_cursor=v['stateCursor']))
-    assert expired['fullRequired'] and target(expired,'textbox')==editor
-    assert not call(a+'/observe',dict(mode='diff',since_state_version=expired['stateVersion']))['fullRequired']
-    assert call(a+'/observe',dict(mode='diff',since_cursor='stale'))['fullRequired']
-    results.update(diff=True,stable_id=True,expired=True)
- if stage=='files':
-    folder=pathlib.Path(data)/'inbox'/a.split('/')[-1];folder.mkdir(parents=True)
-    (folder/'ok.txt').write_text('synthetic-upload');(folder/'sym').symlink_to(folder/'ok.txt')
-    dest=next(x['element_id'] for x in v['summary']['targets'] if x.get('control_type')=='file')
-    def upload(name,status=200):return call(a+'/files',dict(op='upload',name=name,target=dest),status)
-    upload('../ok.txt',400);upload('sym',422)
-    with open(folder/'large','wb') as f:f.truncate(9<<20)
-    upload('large',429);upload('ok.txt')
-    assert observe(a)['summary']['title']=='synthetic-upload'
-    call(a+'/act',dict(action='click',target=target(v,'link')))
-    for _ in range(40):
-        items=call(a+'/files',dict(op='list'))['downloads']
-        if items:break
-        time.sleep(.1)
-    item=next(iter(items))
-    b=create();call(b+'/files',dict(op='read',id=item),404)
-    assert base64.b64decode(call(a+'/files',dict(op='read',id=item))['bytesBase64'])==b'synthetic-download'
-    call(a+'/files',dict(op='read',id=item),404)
-    results.update(upload=True,download=True,quota=True,isolated=True)
- if stage=='motion':
-    t=time.monotonic();click(a);results['click_ms']=round(1000*(time.monotonic()-t),2)
-    r=call(a+'/act',dict(action='drag',target=button,delta_x=137,delta_y=81,duration_ms=240))
-    title=observe(a)['summary']['title']
-    assert title.startswith('mousedown:60,30|mouseup:60,30|click:60,30|mousedown:60,30|mousemove:') and 'mousemove:197,111|mouseup:197,111' in title,title
-    moves=[int(x.split(':')[1].split(',')[0]) for x in title.split('|') if x.startswith('mousemove')]
-    assert len(moves)>3 and moves==sorted(moves)
-    results.update(drag_ms=r['durationMs'],moves=len(moves),error_px=0)
- if stage=='screen':
-    b=create()
-    other=target(observe(b),'button')
-    click(a)
-    frames=[];delays=[];actions=[]
-    def read():
-        j=json.loads(ws.recv(timeout=4))
-        if 'jpeg' in j:
-            assert base64.b64decode(j['jpeg'])[:2]==b'\xff\xd8'
-            frames.append(time.monotonic())
-        return j
-    def cmd(op,**kw):
-        t=time.monotonic();ws.send(json.dumps(dict(op=op,**kw)))
-        while 'ok' not in (j:=read()):pass
-        assert j['ok'],j
-        actions.append(round(1000*(time.monotonic()-t),2))
-    with connect('ws://'+addr+a+'/screen',additional_headers=headers,proxy=None) as ws:
-        while len(frames)<2 or frames[-1]-frames[0]<2:read()
-        from PIL import Image
-        import io
-        results['fps']=round((len(frames)-1)/(frames[-1]-frames[0]),2)
-        cmd('takeover');click(a,409);call(b+'/act',dict(action='click',target=other));cmd('move',x=30,y=25)
-        for c in [1,2,1,2,1]:
-            t=time.monotonic();cmd('click')
-            while time.monotonic()-t<2:
-                j=read()
-                if 'jpeg' in j and Image.open(io.BytesIO(base64.b64decode(j['jpeg']))).getpixel((30,150))[c]>200:break
-            else:raise AssertionError('visual response timeout')
-            delays.append(round(1000*(time.monotonic()-t),2))
-        cmd('key_down',key='Shift');cmd('release')
-        click(a);cmd('takeover');cmd('key_down',key='Alt')
-    time.sleep(.15);click(a)
-    title=observe(a)['summary']['title']
-    assert 'click:60,30|'+'mousedown:30,25|mouseup:30,25|click:30,25|'*5+'keydown:Shift|keyup:Shift|mousedown:60,30' in title and 'keyup:Alt|mousedown:60,30' in title,title
-    results.update(click_to_pixel_ms=delays,ws_ack_ms=actions,order=True,independent=True)
+    global button
+    for i in range(100):
+        try:
+            results["health"] = call("/healthz")["status"]
+            break
+        except OSError:
+            time.sleep(0.05)
+    assert results["health"] == "UP"
+    if stage == "warm":
+        for _ in range(100):
+            if call("/healthz")["warmPoolReady"] == 1:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(call("/healthz"))
+        results["ready_ms"] = round(1000 * (time.monotonic() - start), 1)
+    a = create()
+    v = observe(a)
+    button = target(v, "button")
+    assert button and target(v, "textbox")
+    results["observe"] = True
+    if stage == "warm":
+        assert call("/healthz")["warmPoolReady"] == 0
+        results["warm_ms"] = results["create_ms"][0]
+        observe(create())
+        results["cold_ms"] = results["create_ms"][1]
+        call(api, {}, 429)
+    if stage == "proxy":
+        from proxies import Proxy
+
+        call(a + "/close", {})
+        call(api, dict(proxy_url="socks5://u:p@127.0.0.1:1"), 400)
+        for scheme in ["socks5", "https"]:
+            fixture = Proxy(scheme, srv.server_port, page)
+
+            def register(config):
+                return call("/api/v1/lite/proxies", config, 201)["proxyRef"]
+
+            ref = register(fixture.config())
+            b = create(proxy_url=ref)
+            for i in range(3):
+                path = "/exit/" + str(i)
+                call(b + "/navigate", dict(url=origin + path))
+                assert (
+                    observe(b)["summary"]["title"] == scheme
+                    and path.encode() in fixture.hits
+                )
+            call(b + "/close", {})
+            call(b + "/navigate", dict(url=origin + "/resume"))
+            assert observe(b)["summary"]["title"] == scheme
+            call(b + "/close", {})
+            results[scheme] = True
+            assert all(
+                fixture.password.encode() not in f.read_bytes()
+                for f in pathlib.Path(data).glob("lite.sqlite3*")
+            )
+            if scheme == "https":
+                count = fixture.authorized
+                ref = register({**fixture.config(), "sha256": "0" * 64})
+                bad = call(
+                    api, dict(proxy_url=ref, allowed_private_hosts=["127.0.0.1"]), 201
+                )["session"]
+                sid = api + "/" + bad["sessionId"]
+                try:
+                    call(sid + "/navigate", dict(url=origin))
+                except AssertionError as err:
+                    assert err.args[0][1] == 422
+                assert (
+                    fixture.authorized == count
+                    and call(sid + "/observe", {})["summary"]["title"] != scheme
+                )
+                results["bad_pin_rejected"] = True
+            fixture.shutdown()
+            fixture.server_close()
+    if stage == "grants":
+
+        def issue(agent):
+            token = call(
+                "/api/v1/lite/tokens",
+                dict(agentId=agent, label=agent, maxSessions=1),
+                201,
+            )["bearerToken"]
+            return {**headers, "Authorization": "Bearer " + token}
+
+        x = issue("one")
+        y = issue("two")
+        call(a + "/close", {})
+        record = call(api, {}, 201, x)["session"]
+        b = api + "/" + record["sessionId"]
+        prof = "/api/v1/lite/profiles/" + record["profileId"]
+        call(api, {}, 429, x)
+        call(b + "/observe", {}, 403, y)
+        assert call(prof + "/open", {})["collaborating"]
+        call(b + "/navigate", dict(url=origin), 403, x)
+        grant = b + "/network-policy/authorize"
+        call(grant, dict(host="127.0.0.1", mode="once"), 403, x)
+        call(grant, dict(host="127.0.0.1", mode="once"))
+        call(b + "/navigate", dict(url=origin), 200, x)
+        call(b + "/close", {}, 200, x)
+        call(b + "/navigate", dict(url=origin), 403, x)
+        call(grant, dict(host="127.0.0.1", mode="permanent"))
+        call(b + "/navigate", dict(url=origin), 200, x)
+        call(
+            b + "/act",
+            dict(action="click", target=target(observe(b), "button")),
+            200,
+            x,
+        )
+        call(b + "/close", {}, 200, x)
+        call(prof + "/grants/one", method="DELETE")
+        call(prof + "/grants", dict(agentId="two"))
+        call(b + "/observe", {}, 403, x)
+        c = api + "/" + call(prof + "/open", {}, 200, y)["session"]["sessionId"]
+        call(c + "/navigate", dict(url=origin), 200, y)
+        assert call(c + "/observe", {}, 200, y)["summary"]["title"] == "restored"
+        results.update(quota=True, once=True, permanent=True, regrant=True)
+    if stage == "idle":
+        click(a)
+        t = time.monotonic()
+        r = call(
+            a + "/wait",
+            dict(mode="app_condition", title_contains="not-yet", timeout_ms=42000),
+        )
+        results["wait_seconds"] = round(time.monotonic() - t, 2)
+        assert (
+            r["reason"] == "WAIT_TIMEOUT" and call("/healthz")["runningSessions"] == 1
+        )
+        t = time.monotonic()
+        while call("/healthz")["runningSessions"] and time.monotonic() - t < 50:
+            time.sleep(1)
+        assert call(api)["sessions"][0]["state"] == "HIBERNATED"
+        results["idle_seconds"] = round(time.monotonic() - t, 2)
+        assert observe(a)["summary"]["title"] == "restored"
+        results["wake"] = True
+    if stage == "profile":
+        import concurrent.futures
+
+        profile = call(api)["sessions"][0]["profileId"]
+        click(a)
+        b = create()
+        observe(b)
+        call(a + "/act", dict(action="open_tab", tab_url=origin), 429)
+
+        def concurrent_op(**params):
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                task = pool.submit(call, a + "/profile", params)
+                time.sleep(0.1)
+                observe(b)
+                assert not task.done()
+                return task.result()
+
+        saved = concurrent_op(action="save")["checkpoint"]["checkpointId"]
+        assert observe(a)["summary"]["title"] == "restored"
+        assert concurrent_op(action="restore", checkpoint_id=saved)["restored"]
+        assert observe(a)["summary"]["title"] == "restored"
+        results.update(login=True, parallel=True, tab_limit=True)
+        listing = subprocess.check_output(
+            ["ps", "-axo", "pid=,ppid=,command="], text=True
+        )
+        (pid,) = [
+            int(line.split()[0])
+            for line in listing.splitlines()
+            if len(line.split()) > 2
+            and line.split()[1] == str(p.pid)
+            and "--user-data-dir=" + data + "/profiles/" + profile in line
+        ]
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.4)
+        t = time.monotonic()
+        r = observe(a)
+        results["recovery_ms"] = round(1000 * (time.monotonic() - t), 1)
+        assert r["summary"]["title"] == "restored"
+        results["crash"] = True
+    if stage == "batch":
+        editor = target(v, "textbox")
+        steps = [
+            dict(action="click", target=button),
+            dict(action="type", target=editor, value="batched"),
+            dict(
+                action="wait",
+                wait=dict(mode="app_condition", text="batched", timeout_ms=2000),
+            ),
+            dict(action="scroll", delta_y=360),
+        ]
+        r = mcp("browser_act_batch", a, steps=steps)
+        assert r["succeeded"] and len(r["steps"]) == 4, r
+        results["step_ms"] = [x["durationMs"] for x in r["steps"]]
+        bad = call(
+            a + "/act-batch",
+            dict(
+                steps=[
+                    dict(action="scroll", delta_y=-360),
+                    dict(action="click", target="missing"),
+                    steps[0],
+                ]
+            ),
+        )
+        assert (
+            not bad["succeeded"]
+            and len(bad["steps"]) == 2
+            and bad["steps"][-1]["error"]
+            and bad["steps"][-1]["index"] == 1
+        )
+        limit = call(
+            a + "/act-batch",
+            dict(
+                steps=[
+                    dict(
+                        action="wait",
+                        wait=dict(mode="app_condition", title_contains="never"),
+                    )
+                ],
+                max_duration_ms=350,
+            ),
+        )
+        assert (
+            limit["steps"][0]["status"] == "TIMED_OUT" and limit["durationMs"] < 1000
+        ), limit
+        results.update(failed_index=1, timeout_ms=limit["durationMs"])
+    if stage == "diff":
+        editor = target(v, "textbox")
+        mcp("browser_act", a, action="fill", target=editor, value="delta")
+        d = mcp("browser_observe", a, mode="diff", since_cursor=v["stateCursor"])
+        assert not d["fullRequired"] and any(
+            x["element_id"] == editor and x["value"] == "delta"
+            for x in d["diff"]["upserted_targets"]
+        ), str(d)[:400]
+        for _ in range(5):
+            click(a)
+        expired = call(a + "/observe", dict(mode="diff", since_cursor=v["stateCursor"]))
+        assert expired["fullRequired"] and target(expired, "textbox") == editor
+        assert not call(
+            a + "/observe",
+            dict(mode="diff", since_state_version=expired["stateVersion"]),
+        )["fullRequired"]
+        assert call(a + "/observe", dict(mode="diff", since_cursor="stale"))[
+            "fullRequired"
+        ]
+        results.update(diff=True, stable_id=True, expired=True)
+    if stage == "files":
+        folder = pathlib.Path(data) / "inbox" / a.split("/")[-1]
+        folder.mkdir(parents=True)
+        (folder / "ok.txt").write_text("synthetic-upload")
+        (folder / "sym").symlink_to(folder / "ok.txt")
+        dest = next(
+            x["element_id"]
+            for x in v["summary"]["targets"]
+            if x.get("control_type") == "file"
+        )
+
+        def upload(name, status=200):
+            return call(a + "/files", dict(op="upload", name=name, target=dest), status)
+
+        upload("../ok.txt", 400)
+        upload("sym", 422)
+        with open(folder / "large", "wb") as f:
+            f.truncate(9 << 20)
+        upload("large", 429)
+        upload("ok.txt")
+        assert observe(a)["summary"]["title"] == "synthetic-upload"
+        call(a + "/act", dict(action="click", target=target(v, "link")))
+        for _ in range(40):
+            items = call(a + "/files", dict(op="list"))["downloads"]
+            if items:
+                break
+            time.sleep(0.1)
+        item = next(iter(items))
+        b = create()
+        call(b + "/files", dict(op="read", id=item), 404)
+        assert (
+            base64.b64decode(
+                call(a + "/files", dict(op="read", id=item))["bytesBase64"]
+            )
+            == b"synthetic-download"
+        )
+        call(a + "/files", dict(op="read", id=item), 404)
+        results.update(upload=True, download=True, quota=True, isolated=True)
+    if stage == "motion":
+        t = time.monotonic()
+        click(a)
+        results["click_ms"] = round(1000 * (time.monotonic() - t), 2)
+        r = call(
+            a + "/act",
+            dict(
+                action="drag", target=button, delta_x=137, delta_y=81, duration_ms=240
+            ),
+        )
+        title = observe(a)["summary"]["title"]
+        assert (
+            title.startswith(
+                "mousedown:60,30|mouseup:60,30|click:60,30|mousedown:60,30|mousemove:"
+            )
+            and "mousemove:197,111|mouseup:197,111" in title
+        ), title
+        moves = [
+            int(x.split(":")[1].split(",")[0])
+            for x in title.split("|")
+            if x.startswith("mousemove")
+        ]
+        assert len(moves) > 3 and moves == sorted(moves)
+        results.update(drag_ms=r["durationMs"], moves=len(moves), error_px=0)
+    if stage == "screen":
+        b = create()
+        other = target(observe(b), "button")
+        click(a)
+        frames = []
+        delays = []
+        actions = []
+
+        def read():
+            j = json.loads(ws.recv(timeout=4))
+            if "jpeg" in j:
+                assert base64.b64decode(j["jpeg"])[:2] == b"\xff\xd8"
+                frames.append(time.monotonic())
+            return j
+
+        def cmd(op, **kw):
+            t = time.monotonic()
+            ws.send(json.dumps(dict(op=op, **kw)))
+            while "ok" not in (j := read()):
+                pass
+            assert j["ok"], j
+            actions.append(round(1000 * (time.monotonic() - t), 2))
+
+        with connect(
+            "ws://" + addr + a + "/screen", additional_headers=headers, proxy=None
+        ) as ws:
+            while len(frames) < 2 or frames[-1] - frames[0] < 2:
+                read()
+            from PIL import Image
+            import io
+
+            results["fps"] = round((len(frames) - 1) / (frames[-1] - frames[0]), 2)
+            cmd("takeover")
+            click(a, 409)
+            call(b + "/act", dict(action="click", target=other))
+            cmd("move", x=30, y=25)
+            for c in [1, 2, 1, 2, 1]:
+                t = time.monotonic()
+                cmd("click")
+                while time.monotonic() - t < 2:
+                    j = read()
+                    if (
+                        "jpeg" in j
+                        and Image.open(
+                            io.BytesIO(base64.b64decode(j["jpeg"]))
+                        ).getpixel((30, 150))[c]
+                        > 200
+                    ):
+                        break
+                else:
+                    raise AssertionError("visual response timeout")
+                delays.append(round(1000 * (time.monotonic() - t), 2))
+            cmd("key_down", key="Shift")
+            cmd("release")
+            click(a)
+            cmd("takeover")
+            cmd("key_down", key="Alt")
+        time.sleep(0.15)
+        click(a)
+        title = observe(a)["summary"]["title"]
+        assert (
+            "click:60,30|"
+            + "mousedown:30,25|mouseup:30,25|click:30,25|" * 5
+            + "keydown:Shift|keyup:Shift|mousedown:60,30"
+            in title
+            and "keyup:Alt|mousedown:60,30" in title
+        ), title
+        results.update(
+            click_to_pixel_ms=delays, ws_ack_ms=actions, order=True, independent=True
+        )
+
+
 with tempfile.TemporaryDirectory() as data:
- env=dict(os.environ,LITE_DATA_DIR=data,LITE_BOOTSTRAP_TOKEN=headers['Authorization'][7:],CHROMIUM_PATH=os.getenv('CHROMIUM_PATH','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),LITE_BIND_ADDR=addr,LITE_PORT=str(port),LITE_MAX_SESSIONS='2',LITE_WARM_POOL_SIZE='0',LITE_IDLE_TIMEOUT_SECONDS='30')
- start=time.monotonic()
- env['LITE_UPLOAD_ROOT']=data+'/inbox'
- if stage=='warm':env['LITE_WARM_POOL_SIZE']='1'
- if stage=='profile':env['LITE_TAB_LIMIT']='1'
- p=subprocess.Popen(['target/'+os.getenv('BUILD','debug')+'/browsercloud-lite'],env=env,stdout=subprocess.DEVNULL)
- try:test();results['passed']=True
- except Exception:results['passed']=False;raise
- finally:
-    p.send_signal(signal.SIGTERM);p.wait(20)
-    results['seconds']=round(time.monotonic()-start,2);print(json.dumps(results),flush=True)
+    env = dict(
+        os.environ,
+        LITE_DATA_DIR=data,
+        LITE_BOOTSTRAP_TOKEN=headers["Authorization"][7:],
+        CHROMIUM_PATH=os.getenv(
+            "CHROMIUM_PATH",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ),
+        LITE_BIND_ADDR=addr,
+        LITE_PORT=str(port),
+        LITE_MAX_SESSIONS="2",
+        LITE_WARM_POOL_SIZE="0",
+        LITE_IDLE_TIMEOUT_SECONDS="30",
+    )
+    start = time.monotonic()
+    env["LITE_UPLOAD_ROOT"] = data + "/inbox"
+    if stage == "warm":
+        env["LITE_WARM_POOL_SIZE"] = "1"
+    if stage == "profile":
+        env["LITE_TAB_LIMIT"] = "1"
+    p = subprocess.Popen(
+        ["target/" + os.getenv("BUILD", "debug") + "/browsercloud-lite"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        test()
+        results["passed"] = True
+    except Exception:
+        results["passed"] = False
+        raise
+    finally:
+        p.send_signal(signal.SIGTERM)
+        p.wait(20)
+        results["seconds"] = round(time.monotonic() - start, 2)
+        print(json.dumps(results), flush=True)

@@ -37,3 +37,11 @@ POST /act-batch 或 browser_act_batch 的 steps 包含 1–20 个动作，支持
 LITE_MAX_SESSIONS 默认 4（1–64），LITE_IDLE_TIMEOUT_SECONDS 默认 900（30–86400）。在途操作保护空闲期，等待超时后重新计时。POST /close 使用 hibernate=true 休眠。下次操作按原 Profile 启动，Chromium 恢复上次会话，崩溃恢复也按需进行。POST /profile 使用 action=save 或 restore 加 checkpoint_id。站点主动注销、清理浏览数据和突发崩溃前未落盘内容无法保证恢复。
 
 LITE_TAB_LIMIT 默认 8，限制 open_tab，不限制网页自行打开的窗口。仅 Linux 可配置已委派给服务用户的 LITE_CGROUP_ROOT，并启用每浏览器 LITE_CPU_MILLIS、LITE_MEMORY_MIB、LITE_PID_LIMIT（默认 600、1280、192）。未指定委派目录时显式请求硬限制会拒绝启动。macOS 只执行会话、动作开页限制和压力背压。
+
+## 代理与授权
+
+管理员 POST /api/v1/lite/proxies。JSON 字段包括 agent_id、无用户信息的 endpoint、可选 username 和 password（成对传入）、可选 sha256。请通过受信的回环或 TLS 通道在内存中构造请求，避免命令历史、日志和明文配置文件。sha256 为叶证书 DER 的 64 位十六进制摘要。HTTPS 代理默认使用公共根证书，自签名叶证书还须提供指纹，名称、有效期、用途及 TLS 签名仍须验证。指纹错误不会发送认证信息。SOCKS5 的用户名密码认证本身无传输加密，只能用于受信网络或额外加密通道。
+
+将返回的 proxyRef 传给同一 Agent 的创建会话参数 proxy_url。管理员可直传不含凭据的代理 URL。代理配置按 Agent 绑定并由 AES-256-GCM 密封，不能通过网页输入引用。已有库若使用历史内嵌凭据 URL，应停用相关会话并轮换密钥，本版本拒绝再次使用内嵌凭据。DELETE /api/v1/lite/credentials/{引用} 由所属 Agent 撤销，撤销阻止后续启动，需关闭已打开的会话来中止现有连接。
+
+Chromium 仅连接会话的免密回环 HTTP 端口。守卫在本机解析目标，拒绝未授权私网与元数据地址。SOCKS5 和 socks5h 均使用已核准的目标 IP，HTTPS 上游使用到该 IP 的 CONNECT，代理须支持目标端口。普通 HTTP 上游限无认证。上游必须可信，不能仅靠本地检查保证它实际连接的网络、重写规则和公网 IP，建议在代理侧部署相同 ACL。本机其他进程可访问回环端口，服务应运行于独占可信账户或隔离环境。出口绑定保证使用同一代理配置，供应商轮换 IP 需其自身提供粘性。

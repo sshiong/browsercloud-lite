@@ -33,6 +33,10 @@ pub fn build_router(runtime: Arc<LiteRuntime>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route(
+            "/api/v1/lite/proxies",
+            post(crate::runtime::proxies::create),
+        )
+        .route(
             "/api/v1/lite/sessions/:session_id/files",
             post(crate::runtime::files::handle),
         )

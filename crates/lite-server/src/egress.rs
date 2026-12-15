@@ -28,12 +28,17 @@ const MAX_CONCURRENT_EGRESS_CONNS: usize = 128;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone)]
-enum UpstreamProxyConfig {
+mod tls;
+trait Tunnel: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Tunnel for T {}
+type Stream = Box<dyn Tunnel>;
+
+pub(crate) enum UpstreamProxyConfig {
     Http {
         host: String,
         port: u16,
         auth_header: Option<String>,
+        tls: Option<tokio_rustls::TlsConnector>,
     },
     Socks5 {
         host: String,
@@ -41,54 +46,51 @@ enum UpstreamProxyConfig {
         credentials: Option<(String, String)>,
     },
 }
-
 impl UpstreamProxyConfig {
-    fn parse(raw: &str) -> Result<Self> {
-        let parsed = Url::parse(raw.trim()).map_err(|_| anyhow::anyhow!("PROXY_URL_INVALID"))?;
+    pub(crate) fn new(
+        raw: &str,
+        credentials: Option<(String, String)>,
+        pin: Option<String>,
+    ) -> Result<Self> {
+        let parsed = Url::parse(&crate::security::validate_proxy_url(raw)?)?;
         let host = parsed
             .host_str()
-            .ok_or_else(|| anyhow::anyhow!("PROXY_HOST_INVALID"))?
+            .unwrap()
+            .trim_matches(['[', ']'])
             .to_owned();
-        let scheme = parsed.scheme();
-        match scheme {
-            "http" => {
-                let port = parsed.port_or_known_default().unwrap_or(80);
-                let auth_header = if !parsed.username().is_empty() || parsed.password().is_some() {
-                    let raw_creds = format!(
-                        "{}:{}",
-                        parsed.username(),
-                        parsed.password().unwrap_or_default()
-                    );
-                    Some(format!(
-                        "Basic {}",
-                        base64::engine::general_purpose::STANDARD.encode(raw_creds.as_bytes())
-                    ))
+        ensure!(
+            pin.is_none() || parsed.scheme() == "https",
+            "PROXY_PIN_INVALID"
+        );
+        match parsed.scheme() {
+            "http" | "https" => {
+                ensure!(
+                    credentials.is_none() || parsed.scheme() == "https",
+                    "HTTPS_REQUIRED"
+                );
+                let tls = if parsed.scheme() == "https" {
+                    Some(tls::connector(pin)?)
                 } else {
                     None
                 };
+                let auth_header = credentials.map(|(u, p)| {
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))
+                    )
+                });
                 Ok(Self::Http {
                     host,
-                    port,
+                    port: parsed.port_or_known_default().unwrap(),
                     auth_header,
+                    tls,
                 })
             }
-            "socks5" | "socks5h" => {
-                let port = parsed.port().unwrap_or(1080);
-                let credentials = if !parsed.username().is_empty() || parsed.password().is_some() {
-                    Some((
-                        parsed.username().to_owned(),
-                        parsed.password().unwrap_or_default().to_owned(),
-                    ))
-                } else {
-                    None
-                };
-                Ok(Self::Socks5 {
-                    host,
-                    port,
-                    credentials,
-                })
-            }
-            _ => bail!("PROXY_SCHEME_UNSUPPORTED_FOR_EGRESS_GUARD"),
+            _ => Ok(Self::Socks5 {
+                host,
+                port: parsed.port().unwrap_or(1080),
+                credentials,
+            }),
         }
     }
 }
@@ -138,10 +140,25 @@ impl EgressGuardHandle {
         initial_temporary_hosts: Vec<(String, Option<Instant>)>,
         upstream_proxy: Option<String>,
     ) -> Result<Self> {
-        let parsed_upstream = match upstream_proxy.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => Some(Arc::new(UpstreamProxyConfig::parse(raw)?)),
-            _ => None,
-        };
+        let parsed = upstream_proxy
+            .map(|s| UpstreamProxyConfig::new(&s, None, None))
+            .transpose()?;
+        Self::spawn_configured(
+            global_allow_private,
+            initial_permanent_hosts,
+            initial_temporary_hosts,
+            parsed,
+        )
+        .await
+    }
+
+    pub(crate) async fn spawn_configured(
+        global_allow_private: bool,
+        initial_permanent_hosts: Vec<String>,
+        initial_temporary_hosts: Vec<(String, Option<Instant>)>,
+        config: Option<UpstreamProxyConfig>,
+    ) -> Result<Self> {
+        let parsed_upstream = config.map(Arc::new);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let policy = Arc::new(RwLock::new(EgressPolicyRules {
@@ -279,7 +296,7 @@ async fn handle_client(
                 }
             };
         let (mut upstream, upstream_trailing) =
-            match connect_for_tunnel(upstream_proxy.as_deref(), &host, port, upstream_addr).await {
+            match connect_for_tunnel(upstream_proxy.as_deref(), upstream_addr).await {
                 Ok(pair) => pair,
                 Err((status, reason)) => {
                     write_error(&mut client, status, reason).await;
@@ -326,6 +343,7 @@ async fn handle_client(
             host: proxy_host,
             port: proxy_port,
             auth_header,
+            tls: None,
         }) => {
             let mut upstream = match connect_proxy_tcp(proxy_host, *proxy_port).await {
                 Ok(s) => s,
@@ -334,12 +352,17 @@ async fn handle_client(
                     return Ok(());
                 }
             };
-            let mut forwarded = format!("{method} {target} {version}\r\n");
+            let mut pinned = parsed.clone();
+            pinned
+                .set_ip_host(upstream_addr.ip())
+                .map_err(|_| anyhow::anyhow!("INVALID_PROXY_TARGET"))?;
+            let mut forwarded = format!("{method} {pinned} {version}\r\nConnection: close\r\n");
             for line in lines {
                 if line.is_empty() {
                     continue;
                 }
                 if starts_with_ignore_ascii_case(line, "proxy-connection:")
+                    || starts_with_ignore_ascii_case(line, "connection:")
                     || starts_with_ignore_ascii_case(line, "proxy-authorization:")
                 {
                     continue;
@@ -358,20 +381,9 @@ async fn handle_client(
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
             return Ok(());
         }
-        Some(UpstreamProxyConfig::Socks5 {
-            host: proxy_host,
-            port: proxy_port,
-            credentials,
-        }) => {
-            let mut upstream = match connect_via_socks5(
-                proxy_host,
-                *proxy_port,
-                credentials.as_ref(),
-                upstream_addr,
-            )
-            .await
-            {
-                Ok(s) => s,
+        Some(proxy) => {
+            let (mut upstream, _) = match connect_for_tunnel(Some(proxy), upstream_addr).await {
+                Ok(pair) => pair,
                 Err((status, reason)) => {
                     write_error(&mut client, status, reason).await;
                     return Ok(());
@@ -407,7 +419,7 @@ async fn handle_client(
 }
 
 async fn write_origin_http_request<'a, I>(
-    upstream: &mut TcpStream,
+    upstream: &mut (impl tokio::io::AsyncWrite + Unpin),
     method: &str,
     parsed: &Url,
     version: &str,
@@ -465,10 +477,8 @@ async fn connect_proxy_tcp(
 
 async fn connect_for_tunnel(
     upstream_proxy: Option<&UpstreamProxyConfig>,
-    target_host: &str,
-    target_port: u16,
     resolved_target: SocketAddr,
-) -> std::result::Result<(TcpStream, Vec<u8>), (u16, &'static str)> {
+) -> std::result::Result<(Stream, Vec<u8>), (u16, &'static str)> {
     match upstream_proxy {
         None => match timeout(
             UPSTREAM_CONNECT_TIMEOUT,
@@ -478,7 +488,7 @@ async fn connect_for_tunnel(
         {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
-                Ok((s, Vec::new()))
+                Ok((Box::new(s), Vec::new()))
             }
             Ok(Err(_)) => Err((502, "UPSTREAM_CONNECT_FAILED")),
             Err(_) => Err((504, "UPSTREAM_CONNECT_TIMEOUT")),
@@ -487,13 +497,21 @@ async fn connect_for_tunnel(
             host,
             port,
             auth_header,
+            tls,
         }) => {
-            let mut stream = connect_proxy_tcp(host, *port).await?;
-            let authority = if target_host.contains(':') && !target_host.starts_with('[') {
-                format!("[{target_host}]:{target_port}")
+            let tcp = connect_proxy_tcp(host, *port).await?;
+            let mut stream: Stream = if let Some(connector) = tls {
+                let name = rustls::pki_types::ServerName::try_from(host.clone())
+                    .map_err(|_| (502, "PROXY_NAME_INVALID"))?;
+                let tls = timeout(UPSTREAM_CONNECT_TIMEOUT, connector.connect(name, tcp))
+                    .await
+                    .map_err(|_| (504, "PROXY_TLS_TIMEOUT"))?
+                    .map_err(|_| (502, "PROXY_TLS_FAILED"))?;
+                Box::new(tls)
             } else {
-                format!("{target_host}:{target_port}")
+                Box::new(tcp)
             };
+            let authority = resolved_target.to_string();
             let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
             if let Some(auth) = auth_header {
                 req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
@@ -547,7 +565,7 @@ async fn connect_for_tunnel(
         }) => {
             let stream =
                 connect_via_socks5(host, *port, credentials.as_ref(), resolved_target).await?;
-            Ok((stream, Vec::new()))
+            Ok((Box::new(stream), Vec::new()))
         }
     }
 }
@@ -565,7 +583,7 @@ async fn connect_via_socks5(
                 user.len() <= 255 && pass.len() <= 255,
                 "SOCKS5_CREDENTIALS_TOO_LONG"
             );
-            stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
+            stream.write_all(&[0x05, 0x01, 0x02]).await?;
             let mut method_resp = [0u8; 2];
             stream.read_exact(&mut method_resp).await?;
             ensure!(method_resp[0] == 0x05, "SOCKS5_VERSION_INVALID");
@@ -579,9 +597,9 @@ async fn connect_via_socks5(
                 stream.write_all(&auth_req).await?;
                 let mut auth_resp = [0u8; 2];
                 stream.read_exact(&mut auth_resp).await?;
-                ensure!(auth_resp[1] == 0x00, "SOCKS5_AUTH_FAILED");
+                ensure!(auth_resp == [1, 0], "SOCKS5_AUTH_FAILED");
             } else {
-                ensure!(method_resp[1] == 0x00, "SOCKS5_METHOD_REJECTED");
+                bail!("SOCKS5_METHOD_REJECTED");
             }
         } else {
             stream.write_all(&[0x05, 0x01, 0x00]).await?;

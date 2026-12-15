@@ -4,6 +4,7 @@ mod actions;
 pub(crate) mod files;
 mod network_policy;
 mod profiles;
+pub(crate) mod proxies;
 pub(crate) mod screen;
 
 use crate::backpressure::{
@@ -658,7 +659,14 @@ impl LiteRuntime {
         }
         let requested_private_hosts = normalize_private_host_rules(&params.allowed_private_hosts)?;
         let proxy_url = match params.proxy_url.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => Some(validate_proxy_url(raw)?),
+            Some(raw) if raw.starts_with("cred_") => {
+                self.proxy_config(&caller.agent_id, raw)?;
+                Some(raw.to_owned())
+            }
+            Some(raw) if !raw.trim().is_empty() => {
+                ensure!(caller.has_scope("admin"), "ADMIN_SCOPE_REQUIRED");
+                Some(validate_proxy_url(raw)?)
+            }
             _ => None,
         };
 
@@ -1215,11 +1223,16 @@ impl LiteRuntime {
 
                     // Always launch Chromium behind the built-in egress guard so custom proxy_url
                     // cannot bypass cloud-metadata blocking or Admin-configured intranet scope.
-                    let guard = EgressGuardHandle::spawn_with_upstream(
+                    let upstream = record
+                        .proxy_url
+                        .as_deref()
+                        .map(|raw| self.proxy_config(&record.owner_agent_id, raw))
+                        .transpose()?;
+                    let guard = EgressGuardHandle::spawn_configured(
                         self.config.allow_private_network,
                         permanent_private_hosts.clone(),
                         temporary_egress_pairs.clone(),
-                        record.proxy_url.clone(),
+                        upstream,
                     )
                     .await?;
                     let proxy_server = Some(guard.proxy_url.clone());

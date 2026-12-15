@@ -785,6 +785,7 @@ dependencies = [
  "runtime-supervisor",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -793,11 +794,13 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "webpki-roots 1.0.9",
  "zstd",
 ]
 

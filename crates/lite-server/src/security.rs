@@ -279,10 +279,22 @@ pub fn validate_proxy_url(raw: &str) -> Result<String> {
     );
     let parsed = Url::parse(trimmed).map_err(|_| anyhow::anyhow!("PROXY_URL_INVALID"))?;
     ensure!(
-        matches!(parsed.scheme(), "http" | "socks5" | "socks5h"),
+        matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h"),
         "PROXY_SCHEME_INVALID"
     );
     ensure!(parsed.host_str().is_some(), "PROXY_HOST_INVALID");
+    ensure!(
+        parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && matches!(parsed.path(), "" | "/"),
+        "PROXY_URL_INVALID"
+    );
+    ensure!(
+        !is_cloud_metadata_host(parsed.host_str().unwrap()),
+        "PROXY_HOST_INVALID"
+    );
     Ok(parsed.to_string())
 }
 

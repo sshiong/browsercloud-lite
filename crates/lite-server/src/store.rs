@@ -47,6 +47,7 @@ pub struct SessionRecord {
     pub display_name: String,
     pub profile_id: String,
     pub state: String,
+    #[serde(skip_serializing)]
     pub proxy_url: Option<String>,
     pub current_url: Option<String>,
     pub isolation_mode: String,

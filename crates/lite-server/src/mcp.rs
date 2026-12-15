@@ -313,7 +313,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                 "properties": {
                     "name": { "type": "string" },
                     "profile_id": { "type": "string" },
-                    "proxy_url": { "type": "string" },
+                    "proxy_url": { "type": "string", "description":"Agent-bound encrypted proxy reference (cred_...). Direct credential-free proxy URLs require admin." },
                     "start_url": { "type": "string" },
                     "isolation_mode": {
                         "type": "string",
