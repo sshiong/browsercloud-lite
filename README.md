@@ -11,3 +11,5 @@
 按顺序发送 {"op":"takeover"}、{"op":"move","x":30,"y":25}、{"op":"click"}、{"op":"release"}。也支持 down/up 携带 button，key_down/key_up 携带 key，text 携带 text，wheel 携带 dx、dy。每条回复 ok、control。接管及归还释放按键和按钮。控制期间代理动作或导航返回 409 CONTROL_BUSY，交还后调用者重试。原始 /cdp 可绕过文件和动作限制，仅在 LITE_TRUSTED_CDP=true 下允许可信管理员独占控制，使用后断开再接管。
 
 tests/smoke.py 仅作本机验收，需 Python 3 和 websockets 16。每次用独立临时目录和随机凭据。
+
+POST /act 支持 action 为 hover、click、drag，target 使用 element_id。duration_ms 默认分别为 80、64、240，最长 5000。拖动提供 end_target 或 delta_x、delta_y，移动采用平滑插值。

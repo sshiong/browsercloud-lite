@@ -720,9 +720,13 @@ impl LiteRuntime {
 
                 let exec: Result<()> = async {
                     match action.as_str() {
-                        "hover" => input.mouse_move(cx, cy, next()).await?,
+                        "hover" => {
+                            glide(&input, (cx, cy), step.duration_ms.unwrap_or(80), &mut next)
+                                .await?
+                        }
                         "click" | "click_target" => {
-                            input.mouse_move(cx, cy, next()).await?;
+                            glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
+                                .await?;
                             input.mouse_click(0, 1, next()).await?;
                         }
                         "double_click" => {
@@ -845,7 +849,7 @@ impl LiteRuntime {
                                 ((cx + dx).max(0), (cy + dy).max(0))
                             };
                             let duration = step.duration_ms.unwrap_or(240).clamp(80, 5000);
-                            input.mouse_move(cx, cy, next()).await?;
+                            glide(&input, (cx, cy), 48, &mut next).await?;
                             input.mouse_down(0, next()).await?;
                             if (cx, cy) == (end_x, end_y) {
                                 let mut rem = u64::from(duration);
@@ -856,16 +860,7 @@ impl LiteRuntime {
                                     input.keep_alive().await;
                                 }
                             } else {
-                                let step_ms = u64::from(duration / 8);
-                                for i in 1..=8_i32 {
-                                    let mx = cx + (end_x - cx) * i / 8;
-                                    let my = cy + (end_y - cy) * i / 8;
-                                    input.mouse_move(mx, my, next()).await?;
-                                    if step_ms > 0 {
-                                        tokio::time::sleep(Duration::from_millis(step_ms)).await;
-                                    }
-                                    input.keep_alive().await;
-                                }
+                                glide(&input, (end_x, end_y), duration, &mut next).await?;
                             }
                             input.mouse_up(0, next()).await?;
                         }
@@ -902,6 +897,37 @@ impl LiteRuntime {
         }
 
         self.refresh_state(session_id).await
+    }
+}
+
+async fn glide(
+    input: &CdpDesktopInput,
+    end: (i32, i32),
+    ms: u32,
+    next: &mut impl FnMut() -> u64,
+) -> Result<()> {
+    let l = input.ledger_snapshot().await;
+    let start = (l.pointer_x, l.pointer_y);
+    if start == end || ms == 0 {
+        return input.mouse_move(end.0, end.1, next()).await;
+    }
+    let span = Duration::from_millis(ms.min(5000).into());
+    let begin = Instant::now();
+    let mut last = start;
+    loop {
+        tokio::time::sleep(Duration::from_millis(10).min(span.saturating_sub(begin.elapsed())))
+            .await;
+        let t = begin.elapsed().as_secs_f64() / span.as_secs_f64();
+        if t >= 1. {
+            return input.mouse_move(end.0, end.1, next()).await;
+        }
+        let f = t * t * (3. - 2. * t);
+        let axis = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * f).round() as i32;
+        let p = (axis(start.0, end.0), axis(start.1, end.1));
+        if p != last && p != end {
+            input.mouse_move(p.0, p.1, next()).await?;
+            last = p;
+        }
     }
 }
 

@@ -48,6 +48,14 @@ def test():
     except OSError:time.sleep(.05)
  assert results['health']=='UP'
  a=create();v=observe(a);button=target(v,'button');assert button and target(v,'textbox');results['observe']=True
+ if stage=='motion':
+    t=time.monotonic();click(a);results['click_ms']=round(1000*(time.monotonic()-t),2)
+    r=call(a+'/act',dict(action='drag',target=button,delta_x=137,delta_y=81,duration_ms=240))
+    title=observe(a)['summary']['title']
+    assert title.startswith('mousedown:60,30|mouseup:60,30|click:60,30|mousedown:60,30|mousemove:') and 'mousemove:197,111|mouseup:197,111' in title,title
+    moves=[int(x.split(':')[1].split(',')[0]) for x in title.split('|') if x.startswith('mousemove')]
+    assert len(moves)>3 and moves==sorted(moves)
+    results.update(drag_ms=r['durationMs'],moves=len(moves),error_px=0)
  if stage=='screen':
     b=create()
     other=target(observe(b),'button')
