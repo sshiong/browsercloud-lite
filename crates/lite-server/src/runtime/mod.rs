@@ -288,6 +288,7 @@ struct LiveSessionState {
 }
 
 pub struct LiteRuntime {
+    limits: RuntimeResourceLimits,
     pub config: LiteConfig,
     pub store: Arc<LiteStore>,
     pub vault: Arc<CredentialVault>,
@@ -318,8 +319,37 @@ impl LiteRuntime {
             &config.data_dir.join("vault.key"),
         )?);
         let _ = store.mark_stale_running_hibernated();
+        let mut supervisor = ChromiumRuntimeSupervisor::new(config.chromium_path.clone());
+        let mut limits = RuntimeResourceLimits::local_test_default();
+        let setting = |name: &str, default: u32| -> Result<u32> {
+            let n = match std::env::var(name) {
+                Ok(v) => v.parse::<u32>().context("RESOURCE_LIMIT_INVALID")?,
+                Err(_) => default,
+            };
+            ensure!(n > 0, "RESOURCE_LIMIT_INVALID");
+            Ok(n)
+        };
+        limits.tab_budget = setting("LITE_TAB_LIMIT", 8)?;
+        if let Some(root) = std::env::var_os("LITE_CGROUP_ROOT") {
+            ensure!(cfg!(target_os = "linux"), "CGROUP_LINUX_REQUIRED");
+            supervisor = supervisor
+                .with_cgroup_v2(runtime_supervisor::CgroupV2Config { root: root.into() })?;
+            limits.cpu_millis = setting("LITE_CPU_MILLIS", 600)?;
+            limits.memory_limit_mib = setting("LITE_MEMORY_MIB", 1280)?;
+            limits.memory_request_mib = limits.memory_limit_mib.min(768);
+            limits.pid_limit = setting("LITE_PID_LIMIT", 192)?;
+            ensure!(limits.pid_limit >= 32, "PID_LIMIT_INVALID");
+        } else {
+            ensure!(
+                ["LITE_CPU_MILLIS", "LITE_MEMORY_MIB", "LITE_PID_LIMIT"]
+                    .iter()
+                    .all(|k| std::env::var_os(k).is_none()),
+                "CGROUP_ROOT_REQUIRED"
+            );
+        }
         Ok(Self {
-            supervisor: Arc::new(ChromiumRuntimeSupervisor::new(config.chromium_path.clone())),
+            limits,
+            supervisor: Arc::new(supervisor),
             collector: Arc::new(CdpStateCollector::new()),
             live: Arc::new(Mutex::new(HashMap::new())),
             profile_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -538,7 +568,7 @@ impl LiteRuntime {
                 cdp_port,
                 vnc_port: None,
                 extension_dirs: Vec::new(),
-                resource_limits: RuntimeResourceLimits::local_test_default(),
+                resource_limits: self.limits.clone(),
                 browser_identity: BrowserIdentitySpec::default(),
             };
             match self.supervisor.start(spec).await {
@@ -817,7 +847,7 @@ impl LiteRuntime {
         let sess_lock = self.session_lock(session_id).await;
         let _sess_guard = sess_lock.lock().await;
         let _record = self.require_owned_session(caller, session_id)?;
-        let _ = self.stop_live_session(session_id).await;
+        self.stop_live_session(session_id).await?;
         let next_state = if params.hibernate {
             "HIBERNATED"
         } else {
@@ -887,6 +917,22 @@ impl LiteRuntime {
             let _ = input.release_if_idle(watchdog_timeout).await;
             if let Ok(health) = self.supervisor.health(&runtime_key).await {
                 if matches!(health, RuntimeHealth::Crashed(_)) {
+                    let Ok(Some(record)) = self.store.get_session(&session_id) else {
+                        continue;
+                    };
+                    let pl = self.profile_lock(&record.profile_id).await;
+                    let Ok(_pg) = pl.try_lock() else { continue };
+                    let sl = self.session_lock(&session_id).await;
+                    let Ok(_sg) = sl.try_lock() else { continue };
+                    if !self
+                        .live
+                        .lock()
+                        .await
+                        .get(&session_id)
+                        .is_some_and(|s| Arc::ptr_eq(&s.input, &input))
+                    {
+                        continue;
+                    }
                     tracing::warn!(session_id, ?health, "Detected crashed Chromium runtime");
                     let _ = self.stop_live_session(&session_id).await;
                     let _ = self
@@ -1189,7 +1235,7 @@ impl LiteRuntime {
                         cdp_port,
                         vnc_port: None,
                         extension_dirs: Vec::new(),
-                        resource_limits: RuntimeResourceLimits::local_test_default(),
+                        resource_limits: self.limits.clone(),
                         browser_identity: BrowserIdentitySpec::default(),
                     };
                     let handle = self.supervisor.start(spec).await?;

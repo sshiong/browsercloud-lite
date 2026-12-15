@@ -6,3 +6,6 @@
 {"stage": "warm", "health": "UP", "ready_ms": 2411.8, "create_ms": [594.9, 837.6], "observe": true, "warm_ms": 594.9, "cold_ms": 837.6, "passed": true, "seconds": 4.23}
 {"stage": "diff", "health": "UP", "create_ms": [1368.4], "observe": true, "diff": true, "stable_id": true, "expired": true, "passed": true, "seconds": 3.06}
 {"stage": "batch", "health": "UP", "create_ms": [1502.1], "observe": true, "step_ms": [116, 49, 17, 19], "failed_index": 1, "timeout_ms": 370, "passed": true, "seconds": 3.35}
+{"stage": "profile", "health": "UP", "create_ms": [1278.1, 1044.7], "observe": true, "login": true, "parallel": true, "tab_limit": true, "recovery_ms": 614.6, "crash": true, "passed": true, "seconds": 6.94}
+{"stage": "grants", "health": "UP", "create_ms": [665.6], "observe": true, "quota": true, "once": true, "permanent": true, "regrant": true, "passed": true, "seconds": 3.97}
+{"stage": "idle", "health": "UP", "create_ms": [1499.4], "observe": true, "wait_seconds": 42.29, "idle_seconds": 36.42, "wake": true, "passed": true, "seconds": 93.73}

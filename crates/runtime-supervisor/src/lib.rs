@@ -665,6 +665,7 @@ impl RuntimeCgroup {
 
 /// Chromium Runtime Supervisor 实现。
 pub struct ChromiumRuntimeSupervisor {
+    lifecycle: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     chromium_binary: PathBuf,
     runtimes: Arc<Mutex<HashMap<String, RunningRuntime>>>,
     generations: Arc<Mutex<HashMap<String, u64>>>,
@@ -674,8 +675,20 @@ pub struct ChromiumRuntimeSupervisor {
 }
 
 impl ChromiumRuntimeSupervisor {
+    async fn lifecycle_guard(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self.lifecycle.lock().await;
+            map.retain(|_, v| v.strong_count() > 0);
+            let slot = map.entry(id.to_owned()).or_default();
+            let lock = slot.upgrade().unwrap_or_default();
+            *slot = Arc::downgrade(&lock);
+            lock
+        };
+        lock.lock_owned().await
+    }
     pub fn new(chromium_binary: PathBuf) -> Self {
         Self {
+            lifecycle: Default::default(),
             chromium_binary,
             runtimes: Arc::new(Mutex::new(HashMap::new())),
             generations: Arc::new(Mutex::new(HashMap::new())),
@@ -1152,8 +1165,8 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
     async fn start(&self, spec: RuntimeSpec) -> anyhow::Result<RuntimeHandle> {
         Self::validate_spec(&spec)?;
 
-        let mut runtimes = self.runtimes.lock().await;
-        if runtimes.contains_key(&spec.session_id) {
+        let _guard = self.lifecycle_guard(&spec.session_id).await;
+        if self.runtimes.lock().await.contains_key(&spec.session_id) {
             anyhow::bail!("runtime already exists for session {}", spec.session_id);
         }
 
@@ -1347,7 +1360,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
             }
             return Err(error.context("Chromium started but CDP did not become ready"));
         }
-        runtimes.insert(
+        self.runtimes.lock().await.insert(
             spec.session_id.clone(),
             RunningRuntime {
                 handle: handle.clone(),
@@ -1407,6 +1420,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
     }
 
     async fn stop(&self, session_id: &str) -> anyhow::Result<()> {
+        let _guard = self.lifecycle_guard(session_id).await;
         let runtime = self.runtimes.lock().await.remove(session_id);
         let Some(mut runtime) = runtime else {
             return Ok(());

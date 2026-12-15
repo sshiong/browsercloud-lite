@@ -3,7 +3,8 @@ import http.server as http, threading, os, secrets, tempfile, urllib.request as 
 from websockets.sync.client import connect
 stage=sys.argv[1]
 page=b'''<title>fixture</title><style>body{height:2400px;margin:0}button{width:120px;height:60px}i{position:absolute;width:40px;height:40px;background:red;animation:go 1s linear infinite alternate}@keyframes go{to{transform:translateY(250px)}}</style><button id=b>Press</button><input aria-label=editor><i></i><script>
-b.onclick=()=>document.body.style.background=document.body.style.background=='blue'?'lime':'blue'
+if(document.cookie.includes('fixture=on')&&localStorage.fixture=='yes')document.title='restored'
+b.onclick=()=>{document.cookie='fixture=on; max-age=86400';localStorage.fixture='yes';document.body.style.background=document.body.style.background=='blue'?'lime':'blue'}
 let log=[];for(let k of ['keydown','keyup','mousedown','mouseup','click','mousemove'])addEventListener(k,e=>{if(k=='mousemove'&&!e.buttons)return;log.push(k+':'+(e.key||[e.clientX,e.clientY]));document.title=log.join('|')})
 </script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a>'''
 class Handler(http.BaseHTTPRequestHandler):
@@ -22,8 +23,8 @@ api='/api/v1/lite/sessions'
 headers={'Authorization':'Bearer '+secrets.token_urlsafe(40),'Content-Type':'application/json'}
 results=dict(stage=stage)
 opener=u.build_opener(u.ProxyHandler({}))
-def call(path,data=None,status=200,auth=None):
- req=u.Request(root+path,None if data is None else json.dumps(data).encode(),auth or headers)
+def call(path,data=None,status=200,auth=None,method=None):
+ req=u.Request(root+path,None if data is None else json.dumps(data).encode(),auth or headers,method=method)
  try:r=opener.open(req,timeout=60)
  except urllib.error.HTTPError as e:r=e
  raw=r.read()
@@ -65,6 +66,66 @@ def test():
     results['warm_ms']=results['create_ms'][0]
     observe(create());results['cold_ms']=results['create_ms'][1]
     call(api,{},429)
+ if stage=='grants':
+    def issue(agent):
+        token=call('/api/v1/lite/tokens',dict(agentId=agent,label=agent,maxSessions=1),201)['bearerToken']
+        return {**headers,'Authorization':'Bearer '+token}
+    x=issue('one');y=issue('two')
+    call(a+'/close',{})
+    record=call(api,{},201,x)['session'];b=api+'/'+record['sessionId']
+    prof='/api/v1/lite/profiles/'+record['profileId']
+    call(api,{},429,x);call(b+'/observe',{},403,y)
+    assert call(prof+'/open',{})['collaborating']
+    call(b+'/navigate',dict(url=origin),403,x)
+    grant=b+'/network-policy/authorize'
+    call(grant,dict(host='127.0.0.1',mode='once'),403,x)
+    call(grant,dict(host='127.0.0.1',mode='once'))
+    call(b+'/navigate',dict(url=origin),200,x)
+    call(b+'/close',{},200,x)
+    call(b+'/navigate',dict(url=origin),403,x)
+    call(grant,dict(host='127.0.0.1',mode='permanent'))
+    call(b+'/navigate',dict(url=origin),200,x)
+    call(b+'/act',dict(action='click',target=target(observe(b),'button')),200,x)
+    call(b+'/close',{},200,x)
+    call(prof+'/grants/one',method='DELETE');call(prof+'/grants',dict(agentId='two'))
+    call(b+'/observe',{},403,x)
+    c=api+'/'+call(prof+'/open',{},200,y)['session']['sessionId']
+    call(c+'/navigate',dict(url=origin),200,y)
+    assert call(c+'/observe',{},200,y)['summary']['title']=='restored'
+    results.update(quota=True,once=True,permanent=True,regrant=True)
+ if stage=='idle':
+    click(a)
+    t=time.monotonic()
+    r=call(a+'/wait',dict(mode='app_condition',title_contains='not-yet',timeout_ms=42000))
+    results['wait_seconds']=round(time.monotonic()-t,2)
+    assert r['reason']=='WAIT_TIMEOUT' and call('/healthz')['runningSessions']==1
+    t=time.monotonic()
+    while call('/healthz')['runningSessions'] and time.monotonic()-t<50:time.sleep(1)
+    assert call(api)['sessions'][0]['state']=='HIBERNATED'
+    results['idle_seconds']=round(time.monotonic()-t,2)
+    assert observe(a)['summary']['title']=='restored'
+    results['wake']=True
+ if stage=='profile':
+    import concurrent.futures
+    profile=call(api)['sessions'][0]['profileId']
+    click(a);b=create();observe(b)
+    call(a+'/act',dict(action='open_tab',tab_url=origin),429)
+    def concurrent_op(**params):
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            task=pool.submit(call,a+'/profile',params)
+            time.sleep(.1);observe(b);assert not task.done()
+            return task.result()
+    saved=concurrent_op(action='save')['checkpoint']['checkpointId']
+    assert observe(a)['summary']['title']=='restored'
+    assert concurrent_op(action='restore',checkpoint_id=saved)['restored']
+    assert observe(a)['summary']['title']=='restored'
+    results.update(login=True,parallel=True,tab_limit=True)
+    listing=subprocess.check_output(['ps','-axo','pid=,ppid=,command='],text=True)
+    pid,=[int(line.split()[0]) for line in listing.splitlines() if len(line.split())>2 and line.split()[1]==str(p.pid) and '--user-data-dir='+data+'/profiles/'+profile in line]
+    os.kill(pid,signal.SIGKILL);time.sleep(.4)
+    t=time.monotonic();r=observe(a);results['recovery_ms']=round(1000*(time.monotonic()-t),1)
+    assert r['summary']['title']=='restored'
+    results['crash']=True
  if stage=='batch':
     editor=target(v,'textbox')
     steps=[dict(action='click',target=button),dict(action='type',target=editor,value='batched'),dict(action='wait',wait=dict(mode='app_condition',text='batched',timeout_ms=2000)),dict(action='scroll',delta_y=360)]
@@ -154,6 +215,7 @@ with tempfile.TemporaryDirectory() as data:
  start=time.monotonic()
  env['LITE_UPLOAD_ROOT']=data+'/inbox'
  if stage=='warm':env['LITE_WARM_POOL_SIZE']='1'
+ if stage=='profile':env['LITE_TAB_LIMIT']='1'
  p=subprocess.Popen(['target/'+os.getenv('BUILD','debug')+'/browsercloud-lite'],env=env,stdout=subprocess.DEVNULL)
  try:test();results['passed']=True
  except Exception:results['passed']=False;raise

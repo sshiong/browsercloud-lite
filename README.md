@@ -31,3 +31,9 @@ POST /observe 或 MCP browser_observe 使用 mode=diff，优先传上次完整 s
 ## 批处理
 
 POST /act-batch 或 browser_act_batch 的 steps 包含 1–20 个动作，支持 {"action":"wait","wait":{"mode":"app_condition","text":"完成","timeout_ms":2000}}。max_duration_ms 默认 60000，上限 180000，包含在途步骤。返回 steps 的零基 index、status、durationMs、error。默认遇错停止，超时或 CONTROL_BUSY 强制停止。单次 /act 上限 30 秒，独立 /wait 由 LITE_DEFAULT_WAIT_TIMEOUT_MS 和 LITE_MAX_WAIT_TIMEOUT_MS 控制，默认 300000 和 900000。
+
+## 生命周期与资源
+
+LITE_MAX_SESSIONS 默认 4（1–64），LITE_IDLE_TIMEOUT_SECONDS 默认 900（30–86400）。在途操作保护空闲期，等待超时后重新计时。POST /close 使用 hibernate=true 休眠。下次操作按原 Profile 启动，Chromium 恢复上次会话，崩溃恢复也按需进行。POST /profile 使用 action=save 或 restore 加 checkpoint_id。站点主动注销、清理浏览数据和突发崩溃前未落盘内容无法保证恢复。
+
+LITE_TAB_LIMIT 默认 8，限制 open_tab，不限制网页自行打开的窗口。仅 Linux 可配置已委派给服务用户的 LITE_CGROUP_ROOT，并启用每浏览器 LITE_CPU_MILLIS、LITE_MEMORY_MIB、LITE_PID_LIMIT（默认 600、1280、192）。未指定委派目录时显式请求硬限制会拒绝启动。macOS 只执行会话、动作开页限制和压力背压。

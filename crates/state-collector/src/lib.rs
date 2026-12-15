@@ -4731,7 +4731,6 @@ fn page_stability_hash_bucket(page_stability: &PageStability) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

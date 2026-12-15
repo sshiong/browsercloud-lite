@@ -617,6 +617,10 @@ impl LiteRuntime {
                 self.collector.scroll(session_id, dy).await?;
             }
             "open_tab" => {
+                ensure!(
+                    current.tabs.len() < self.limits.tab_budget as usize,
+                    "TAB_QUOTA"
+                );
                 let raw_url = step
                     .tab_url
                     .as_deref()

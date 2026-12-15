@@ -366,6 +366,17 @@ impl LiteRuntime {
     ) -> Result<Value> {
         let _active_op = self.begin_active_op(session_id);
         let record = self.require_owned_session(caller, session_id)?;
+        ensure!(
+            self.store
+                .find_active_session_for_profile(&record.profile_id, Some(session_id))?
+                .is_none(),
+            "PROFILE_ALREADY_IN_USE"
+        );
+        let _permit = if self.is_live(session_id).await {
+            Some(self.agent_permit(session_id).await?)
+        } else {
+            None
+        };
         let profile_dir = self.profile_dir(&record.profile_id);
         let checkpoints_root = self.config.data_dir.join("checkpoints");
 
