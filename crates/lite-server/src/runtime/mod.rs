@@ -501,12 +501,15 @@ impl LiteRuntime {
             self.config.warm_pool_size.saturating_sub(current)
         };
         for _ in 0..needed {
+            let _capacity = self.capacity_lock.lock().await;
             let running = self.store.count_running_sessions_total().unwrap_or(0) as usize;
             let warm_now = self.warm_pool.lock().await.len();
-            if running + warm_now >= self.config.max_sessions as usize {
+            if warm_now >= self.config.warm_pool_size
+                || running + warm_now >= self.config.max_sessions as usize
+            {
                 break;
             }
-            let warm_id = format!("warm_{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let warm_id = format!("ses_warm_{}", &Uuid::new_v4().simple().to_string()[..12]);
             let Ok(cdp_port) = allocate_ephemeral_port() else {
                 break;
             };
@@ -1049,13 +1052,13 @@ impl LiteRuntime {
     }
 
     async fn ensure_running_locked(&self, record: &SessionRecord) -> Result<()> {
-        if let Some(runtime_key) = self
+        let existing_key = self
             .live
             .lock()
             .await
             .get(&record.session_id)
-            .map(|s| s.runtime_key.clone())
-        {
+            .map(|s| s.runtime_key.clone());
+        if let Some(runtime_key) = existing_key {
             if matches!(
                 self.supervisor.health(&runtime_key).await,
                 Ok(RuntimeHealth::Healthy | RuntimeHealth::Degraded(_))
@@ -1144,6 +1147,19 @@ impl LiteRuntime {
                         Some(warm.egress_guard),
                     )
                 } else {
+                    // A proxy or existing profile cannot adopt a clean browser. Evict
+                    // surplus prewarmed instances before consuming a cold slot.
+                    let capacity = self.capacity_lock.lock().await;
+                    let running = self.store.count_running_sessions_total()? as usize;
+                    let mut pool = self.warm_pool.lock().await;
+                    while running + pool.len() > self.config.max_sessions as usize {
+                        let Some(old) = pool.pop() else { break };
+                        self.supervisor.stop(&old.warm_id).await?;
+                        let _ = tokio::fs::remove_dir_all(old.profile_dir).await;
+                        let _ = tokio::fs::remove_dir_all(old.cache_dir).await;
+                    }
+                    drop(pool);
+                    drop(capacity);
                     let cdp_port = allocate_ephemeral_port()?;
                     let cache_dir = self.config.data_dir.join("cache").join(&record.session_id);
                     std::fs::create_dir_all(&profile_dir)?;
@@ -1238,11 +1254,11 @@ impl LiteRuntime {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 if target_profile_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&target_profile_dir);
+                    std::fs::remove_dir(&target_profile_dir)
+                        .context("WARM_DESTINATION_NOT_EMPTY")?;
                 }
-                if std::fs::rename(&warm_profile_dir, &target_profile_dir).is_err() {
-                    let _ = std::fs::create_dir_all(&target_profile_dir);
-                }
+                std::fs::rename(&warm_profile_dir, &target_profile_dir)
+                    .context("WARM_PROFILE_HANDOFF_FAILED")?;
             }
             let _ = std::fs::remove_dir_all(&warm_cache_dir);
             if let Some(warm_parent) = warm_cache_dir.parent() {

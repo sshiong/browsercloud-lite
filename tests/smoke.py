@@ -49,7 +49,18 @@ def test():
     try:results['health']=call('/healthz')['status'];break
     except OSError:time.sleep(.05)
  assert results['health']=='UP'
+ if stage=='warm':
+    for _ in range(100):
+        if call('/healthz')['warmPoolReady']==1:break
+        time.sleep(.1)
+    else:raise AssertionError(call('/healthz'))
+    results['ready_ms']=round(1000*(time.monotonic()-start),1)
  a=create();v=observe(a);button=target(v,'button');assert button and target(v,'textbox');results['observe']=True
+ if stage=='warm':
+    assert call('/healthz')['warmPoolReady']==0
+    results['warm_ms']=results['create_ms'][0]
+    observe(create());results['cold_ms']=results['create_ms'][1]
+    call(api,{},429)
  if stage=='files':
     folder=pathlib.Path(data)/'inbox'/a.split('/')[-1];folder.mkdir(parents=True)
     (folder/'ok.txt').write_text('synthetic-upload');(folder/'sym').symlink_to(folder/'ok.txt')
@@ -116,6 +127,7 @@ with tempfile.TemporaryDirectory() as data:
  env=dict(os.environ,LITE_DATA_DIR=data,LITE_BOOTSTRAP_TOKEN=headers['Authorization'][7:],CHROMIUM_PATH=os.getenv('CHROMIUM_PATH','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),LITE_BIND_ADDR=addr,LITE_PORT=str(port),LITE_MAX_SESSIONS='2',LITE_WARM_POOL_SIZE='0',LITE_IDLE_TIMEOUT_SECONDS='30')
  start=time.monotonic()
  env['LITE_UPLOAD_ROOT']=data+'/inbox'
+ if stage=='warm':env['LITE_WARM_POOL_SIZE']='1'
  p=subprocess.Popen(['target/'+os.getenv('BUILD','debug')+'/browsercloud-lite'],env=env,stdout=subprocess.DEVNULL)
  try:test();results['passed']=True
  except Exception:results['passed']=False;raise

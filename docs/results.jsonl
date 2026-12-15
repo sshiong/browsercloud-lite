@@ -2,3 +2,5 @@
 {"stage": "screen", "health": "UP", "create_ms": [835.0, 1797.0], "observe": true, "fps": 15.18, "click_to_pixel_ms": [71.64, 50.2, 50.2, 50.44, 67.49], "ws_ack_ms": [0.67, 2.91, 4.29, 2.65, 1.78, 1.7, 2.27, 1.7, 2.14, 0.36, 0.98], "order": true, "independent": true, "passed": true, "seconds": 6.6}
 {"stage": "motion", "health": "UP", "create_ms": [1231.1], "observe": true, "click_ms": 109.08, "drag_ms": 281, "moves": 15, "error_px": 0, "passed": true, "seconds": 2.93}
 {"stage": "files", "health": "UP", "create_ms": [1318.7, 715.4], "observe": true, "upload": true, "download": true, "quota": true, "isolated": true, "passed": true, "seconds": 3.59}
+{"stage": "warm", "health": "UP", "passed": false, "seconds": 11.85}
+{"stage": "warm", "health": "UP", "ready_ms": 2411.8, "create_ms": [594.9, 837.6], "observe": true, "warm_ms": 594.9, "cold_ms": 837.6, "passed": true, "seconds": 4.23}
