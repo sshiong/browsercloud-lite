@@ -169,20 +169,22 @@ impl EgressGuardHandle {
         let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_EGRESS_CONNS));
 
         let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             loop {
+                while connections.try_join_next().is_some() {}
                 let Ok((mut stream, _peer)) = listener.accept().await else {
                     break;
                 };
                 let _ = stream.set_nodelay(true);
                 let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         write_error(&mut stream, 503, "EGRESS_CONCURRENCY_LIMIT_REACHED").await;
                     });
                     continue;
                 };
                 let rules = policy_ref.clone();
                 let upstream_cfg = parsed_upstream.clone();
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let _permit = permit;
                     let _ = handle_client(stream, global_allow_private, rules, upstream_cfg).await;
                 });

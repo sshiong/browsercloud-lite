@@ -855,6 +855,11 @@ impl LiteRuntime {
         let sess_lock = self.session_lock(session_id).await;
         let _sess_guard = sess_lock.lock().await;
         let _record = self.require_owned_session(caller, session_id)?;
+        let _control = if self.is_live(session_id).await {
+            Some(self.agent_permit(session_id).await?)
+        } else {
+            None
+        };
         self.stop_live_session(session_id).await?;
         let next_state = if params.hibernate {
             "HIBERNATED"
@@ -1161,6 +1166,7 @@ impl LiteRuntime {
         let permanent_private_hosts = self.permanent_private_hosts(record);
         let temporary_egress_pairs = self.active_temporary_egress_pairs(&record.session_id);
 
+        let mut pending_warm = None;
         let launch_result: Result<()> = async {
             let profile_dir = self.profile_dir(&record.profile_id);
             let profile_is_fresh = !profile_dir.exists()
@@ -1192,6 +1198,11 @@ impl LiteRuntime {
 
             let (runtime_key, cdp_endpoint, warm_handoff, egress_guard) =
                 if let Some(warm) = claimed_warm {
+                    pending_warm = Some((
+                        warm.warm_id.clone(),
+                        warm.profile_dir.clone(),
+                        warm.cache_dir.clone(),
+                    ));
                     warm.egress_guard.set_policy(
                         permanent_private_hosts.clone(),
                         temporary_egress_pairs.clone(),
@@ -1284,12 +1295,18 @@ impl LiteRuntime {
             }
             self.store
                 .update_session_state(&record.session_id, "RUNNING", None)?;
+            pending_warm = None;
             Ok(())
         }
         .await;
 
         if let Err(err) = launch_result {
             let _ = self.stop_live_session(&record.session_id).await;
+            if let Some((key, dir, cache)) = pending_warm {
+                let _ = self.supervisor.stop(&key).await;
+                let _ = tokio::fs::remove_dir_all(dir).await;
+                let _ = tokio::fs::remove_dir_all(cache).await;
+            }
             return Err(err);
         }
         Ok(())

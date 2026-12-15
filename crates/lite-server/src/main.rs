@@ -98,21 +98,10 @@ async fn main() -> Result<()> {
 
     let store = Arc::new(LiteStore::open(&data_dir.join("lite.sqlite3"))?);
     let explicit_token = std::env::var("LITE_BOOTSTRAP_TOKEN").ok();
-    if let Some(issued) = store.ensure_bootstrap_token(explicit_token.as_deref(), max_sessions)? {
-        if explicit_token
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            tracing::info!("Initialized administrator from environment");
-        } else {
-            let token_file = data_dir.join("bootstrap-token");
-            write_private_file(&token_file, &format!("{}\n", issued.bearer_token))?;
-            tracing::info!(
-                token_id = issued.token.token_id,
-                token_file = %token_file.display(),
-                "Generated initial L0 Lite admin/agent bearer token (mode 0600)"
-            );
-        }
+    if store.list_tokens()?.is_empty() {
+        let token=explicit_token.as_deref().map(str::trim).filter(|s|s.len()>=32)
+            .context("Set LITE_BOOTSTRAP_TOKEN to a high-entropy secret of at least 32 bytes for initial provisioning")?;
+        store.ensure_bootstrap_token(Some(token), max_sessions)?;
     }
 
     let config = LiteConfig {
@@ -162,18 +151,7 @@ fn split_allowlist(raw: String) -> Vec<String> {
         .collect()
 }
 
-fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
+// The bootstrap secret is never exported to a file.
 
 async fn shutdown_signal() {
     let ctrl_c = async {

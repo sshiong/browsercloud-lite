@@ -1189,6 +1189,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         };
 
         let mut command = tokio::process::Command::new(&self.chromium_binary);
+        command.env_remove("LITE_BOOTSTRAP_TOKEN");
         command
             .arg(format!("--user-data-dir={}", spec.profile_dir.display()))
             .arg(format!("--disk-cache-dir={}", spec.cache_dir.display()))

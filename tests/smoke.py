@@ -1,6 +1,21 @@
 """Local acceptance only. Python 3 + websockets, no runtime dependency."""
 
-import http.server as http, threading, os, secrets, tempfile, urllib.request as u, urllib.error, signal, time, json, subprocess, sys, socket, statistics, pathlib, base64
+import base64
+import http.server as http
+import json
+import os
+import pathlib
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request as u
+
 from websockets.sync.client import connect
 
 stage = sys.argv[1]
@@ -8,7 +23,7 @@ page = b"""<title>fixture</title><style>body{height:2400px;margin:0}button{width
 if(document.cookie.includes('fixture=on')&&localStorage.fixture=='yes')document.title='restored'
 b.onclick=()=>{document.cookie='fixture=on; max-age=86400';localStorage.fixture='yes';document.body.style.background=document.body.style.background=='blue'?'lime':'blue'}
 let log=[];for(let k of ['keydown','keyup','mousedown','mouseup','click','mousemove'])addEventListener(k,e=>{if(k=='mousemove'&&!e.buttons)return;log.push(k+':'+(e.key||[e.clientX,e.clientY]));document.title=log.join('|')})
-</script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a>"""
+</script><input aria-label=upload type=file onchange="this.files[0].text().then(t=>document.title=t)"><a download="sample.txt" href="/fixture">Fetch</a><a download="large.bin" href="/large">Large</a>"""
 
 
 class Handler(http.BaseHTTPRequestHandler):
@@ -16,6 +31,17 @@ class Handler(http.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/large":
+            self.send_response(200)
+            self.send_header("Content-Disposition", "attachment; filename=large.bin")
+            self.send_header("Content-Length", str(9 << 20))
+            self.end_headers()
+            try:
+                for _ in range(144):
+                    self.wfile.write(bytes(65536))
+            except OSError:
+                pass
+            return
         if self.path == "/fixture":
             self.send_response(200)
             self.send_header(
@@ -43,7 +69,11 @@ headers = {
     "Authorization": "Bearer " + secrets.token_urlsafe(40),
     "Content-Type": "application/json",
 }
-results = dict(stage=stage)
+results = dict(
+    stage=stage,
+    build=os.getenv("BUILD", "debug"),
+    headed=os.getenv("LITE_HEADED") == "true",
+)
 opener = u.build_opener(u.ProxyHandler({}))
 
 
@@ -110,7 +140,7 @@ def mcp(name, s, **params):
 
 
 def test():
-    global button
+    global button, p
     for i in range(100):
         try:
             results["health"] = call("/healthz")["status"]
@@ -283,6 +313,23 @@ def test():
         results["recovery_ms"] = round(1000 * (time.monotonic() - t), 1)
         assert r["summary"]["title"] == "restored"
         results["crash"] = True
+        p.terminate()
+        p.wait(20)
+        assert not (pathlib.Path(data) / "bootstrap-token").exists()
+        assert not list(pathlib.Path(data).glob("transfer-*"))
+        p = subprocess.Popen(
+            p.args,
+            env={k: v for k, v in env.items() if k != "LITE_BOOTSTRAP_TOKEN"},
+            stdout=subprocess.DEVNULL,
+        )
+        for _ in range(100):
+            try:
+                if call("/healthz")["status"] == "UP":
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert observe(a)["summary"]["title"] == "restored"
+        results["server_restart"] = True
     if stage == "batch":
         editor = target(v, "textbox")
         steps = [
@@ -386,7 +433,26 @@ def test():
             == b"synthetic-download"
         )
         call(a + "/files", dict(op="read", id=item), 404)
-        results.update(upload=True, download=True, quota=True, isolated=True)
+        call(
+            a + "/act",
+            dict(
+                action="click",
+                target=next(
+                    x["element_id"]
+                    for x in v["summary"]["targets"]
+                    if x["name"] == "Large"
+                ),
+            ),
+        )
+        time.sleep(1)
+        assert not call(a + "/files", dict(op="list"))["downloads"]
+        assert all(
+            not list(d.iterdir())
+            for d in pathlib.Path(data).glob("transfer-*/downloads")
+        )
+        results.update(
+            upload=True, download=True, quota=True, isolated=True, download_quota=True
+        )
     if stage == "motion":
         t = time.monotonic()
         click(a)
@@ -439,8 +505,9 @@ def test():
         ) as ws:
             while len(frames) < 2 or frames[-1] - frames[0] < 2:
                 read()
-            from PIL import Image
             import io
+
+            from PIL import Image
 
             results["fps"] = round((len(frames) - 1) / (frames[-1] - frames[0]), 2)
             cmd("takeover")
@@ -512,7 +579,11 @@ with tempfile.TemporaryDirectory() as data:
     try:
         test()
         results["passed"] = True
-    except Exception:
+    except Exception as exc:
+        import traceback
+
+        results["failure_line"] = traceback.extract_tb(exc.__traceback__)[-1].lineno
+        results["failure_type"] = type(exc).__name__
         results["passed"] = False
         raise
     finally:

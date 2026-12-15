@@ -10,7 +10,7 @@
 
 按顺序发送 {"op":"takeover"}、{"op":"move","x":30,"y":25}、{"op":"click"}、{"op":"release"}。也支持 down/up 携带 button，key_down/key_up 携带 key，text 携带 text，wheel 携带 dx、dy。每条回复 ok、control。接管及归还释放按键和按钮。控制期间代理动作或导航返回 409 CONTROL_BUSY，交还后调用者重试。原始 /cdp 可绕过文件和动作限制，仅在 LITE_TRUSTED_CDP=true 下允许可信管理员独占控制，使用后断开再接管。
 
-tests/smoke.py 仅作本机验收，需 Python 3 和 websockets 16。每次用独立临时目录和随机凭据。
+tests/smoke.py 仅作本机验收，需 Python 3、websockets 16、Pillow 和 OpenSSL。每次用独立临时目录和随机凭据。
 
 POST /act 支持 action 为 hover、click、drag，target 使用 element_id。duration_ms 默认分别为 80、64、240，最长 5000。拖动提供 end_target 或 delta_x、delta_y，移动采用平滑插值。
 
@@ -45,3 +45,9 @@ LITE_TAB_LIMIT 默认 8，限制 open_tab，不限制网页自行打开的窗口
 将返回的 proxyRef 传给同一 Agent 的创建会话参数 proxy_url。管理员可直传不含凭据的代理 URL。代理配置按 Agent 绑定并由 AES-256-GCM 密封，不能通过网页输入引用。已有库若使用历史内嵌凭据 URL，应停用相关会话并轮换密钥，本版本拒绝再次使用内嵌凭据。DELETE /api/v1/lite/credentials/{引用} 由所属 Agent 撤销，撤销阻止后续启动，需关闭已打开的会话来中止现有连接。
 
 Chromium 仅连接会话的免密回环 HTTP 端口。守卫在本机解析目标，拒绝未授权私网与元数据地址。SOCKS5 和 socks5h 均使用已核准的目标 IP，HTTPS 上游使用到该 IP 的 CONNECT，代理须支持目标端口。普通 HTTP 上游限无认证。上游必须可信，不能仅靠本地检查保证它实际连接的网络、重写规则和公网 IP，建议在代理侧部署相同 ACL。本机其他进程可访问回环端口，服务应运行于独占可信账户或隔离环境。出口绑定保证使用同一代理配置，供应商轮换 IP 需其自身提供粘性。
+
+## 构建与验收
+
+首次启动需要至少 32 字节高熵的 LITE_BOOTSTRAP_TOKEN，SQLite 只保存摘要。后续启动无需该环境变量。这里的 browsercloud-ctl 保留上游命令兼容性，Compose 命令依赖源仓库的部署文件。独立版直接启动 target/release/browsercloud-lite。不要把带真实 Token 的 CLI 输出重定向到日志或明文配置。
+
+在装有 Chrome 的非 root 环境运行 tests/accept.sh。测试工具额外使用 Python 3、websockets 16、Pillow 和 OpenSSL，服务运行不依赖它们。指定 CHROMIUM_PATH 后可单独执行 BUILD=release python3 tests/smoke.py screen。实测数据及复验范围见 [本机验收](docs/acceptance.md)。

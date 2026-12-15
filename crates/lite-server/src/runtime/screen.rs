@@ -113,11 +113,17 @@ pub(crate) async fn upgrade(
         let Ok(Ok((mut cdp,_)))=timeout(Duration::from_secs(3),tokio_tungstenite::connect_async(&url)).await else{return};
         let run=async{
             cdp.send(Wire::Text(json!({"id":1,"method":"Page.startScreencast","params":{"format":"jpeg","quality":70,"everyNthFrame":1}}).to_string())).await?;
-            let mut next=Instant::now();
+            // Always deliver the most recent frame, even when a burst ends inside the rate window.
+            let mut next=tokio::time::Instant::now();
+            let mut pending=None;
             let mut tick=tokio::time::interval(Duration::from_secs(5));
             let mut seen=Instant::now();
             loop{
                 let out=tokio::select!{
+                    _=tokio::time::sleep_until(next), if pending.is_some()=>{
+                        next=tokio::time::Instant::now()+Duration::from_millis(50);
+                        pending.take().expect("guarded latest frame")
+                    }
                     _=tick.tick()=>{
                         ensure!(seen.elapsed()<Duration::from_secs(20)&&authorize(&rt,&headers,"admin").is_ok(),"EXPIRED");
                         ensure!(rt.collector.active_page_websocket(&id).await?==url,"PAGE_CHANGED");
@@ -139,9 +145,8 @@ pub(crate) async fn upgrade(
                         if v["method"]!="Page.screencastFrame"{continue}
                         let p=&v["params"];
                         timeout(Duration::from_secs(1),cdp.send(Wire::Text(json!({"id":2,"method":"Page.screencastFrameAck","params":{"sessionId":p["sessionId"]}}).to_string()))).await??;
-                        if Instant::now()<next{continue}
-                        next=Instant::now()+Duration::from_millis(50);
-                        Message::Text(json!({"jpeg":p["data"],"metadata":p["metadata"]}).to_string())
+                        pending=Some(Message::Text(json!({"jpeg":p["data"],"metadata":p["metadata"]}).to_string()));
+                        continue
                     }
                 };
                 // No unbounded frame queue. Drop a stalled viewer and its lease.
