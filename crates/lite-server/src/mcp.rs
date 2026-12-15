@@ -399,7 +399,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_act_batch",
-            "description": "Execute 1–20 deterministic browser steps sequentially with per-step timing, stop_on_error, and stable element rebinding.",
+            "description": "Execute 1–20 browser actions with per-step timing and stable element rebinding. For action=wait put browser_wait parameters in wait. Timeouts stop the batch.",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id", "steps"],

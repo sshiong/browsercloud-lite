@@ -65,6 +65,17 @@ def test():
     results['warm_ms']=results['create_ms'][0]
     observe(create());results['cold_ms']=results['create_ms'][1]
     call(api,{},429)
+ if stage=='batch':
+    editor=target(v,'textbox')
+    steps=[dict(action='click',target=button),dict(action='type',target=editor,value='batched'),dict(action='wait',wait=dict(mode='app_condition',text='batched',timeout_ms=2000)),dict(action='scroll',delta_y=360)]
+    r=mcp('browser_act_batch',a,steps=steps)
+    assert r['succeeded'] and len(r['steps'])==4,r
+    results['step_ms']=[x['durationMs'] for x in r['steps']]
+    bad=call(a+'/act-batch',dict(steps=[dict(action='scroll',delta_y=-360),dict(action='click',target='missing'),steps[0]]))
+    assert not bad['succeeded'] and len(bad['steps'])==2 and bad['steps'][-1]['error'] and bad['steps'][-1]['index']==1
+    limit=call(a+'/act-batch',dict(steps=[dict(action='wait',wait=dict(mode='app_condition',title_contains='never'))],max_duration_ms=350))
+    assert limit['steps'][0]['status']=='TIMED_OUT' and limit['durationMs']<1000,limit
+    results.update(failed_index=1,timeout_ms=limit['durationMs'])
  if stage=='diff':
     editor=target(v,'textbox')
     mcp('browser_act',a,action='fill',target=editor,value='delta')

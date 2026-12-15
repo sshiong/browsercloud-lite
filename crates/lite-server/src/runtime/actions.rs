@@ -234,7 +234,9 @@ impl LiteRuntime {
         let _active_op = self.begin_active_op(session_id);
         self.ensure_running(&record).await?;
         let started = Instant::now();
-        let state = self.execute_single_step(caller, session_id, &step).await?;
+        let state = self
+            .timed_step(caller, session_id, &step, Duration::from_secs(30))
+            .await?;
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
         self.store.record_audit(
@@ -304,7 +306,15 @@ impl LiteRuntime {
                 break;
             }
             let step_start = Instant::now();
-            match self.execute_single_step(caller, session_id, step).await {
+            match self
+                .timed_step(
+                    caller,
+                    session_id,
+                    step,
+                    max_duration.saturating_sub(batch_start.elapsed()),
+                )
+                .await
+            {
                 Ok(state) => {
                     outcomes.push(BatchStepOutcome {
                         index,
@@ -319,10 +329,14 @@ impl LiteRuntime {
                 }
                 Err(error) => {
                     all_succeeded = false;
+                    let timed_out = matches!(
+                        error.to_string().as_str(),
+                        "ACTION_TIMEOUT" | "WAIT_TIMEOUT"
+                    );
                     outcomes.push(BatchStepOutcome {
                         index,
                         action: step.action.clone(),
-                        status: "FAILED".to_owned(),
+                        status: if timed_out { "TIMED_OUT" } else { "FAILED" }.to_owned(),
                         duration_ms: step_start.elapsed().as_millis() as u64,
                         error: Some(error.to_string()),
                         state_version: latest_state.as_ref().map(|s| s.state_version).unwrap_or(0),
@@ -331,7 +345,7 @@ impl LiteRuntime {
                             .map(|s| s.target_revision)
                             .unwrap_or(0),
                     });
-                    if params.stop_on_error {
+                    if params.stop_on_error || timed_out || error.to_string() == "CONTROL_BUSY" {
                         break;
                     }
                 }
@@ -554,13 +568,44 @@ impl LiteRuntime {
         Ok((b64_png, meta))
     }
 
+    async fn timed_step(
+        &self,
+        caller: &AgentTokenRecord,
+        session_id: &str,
+        step: &ActionStepParams,
+        budget: Duration,
+    ) -> Result<CurrentState> {
+        if step.action.eq_ignore_ascii_case("wait") {
+            let params = step
+                .wait
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("WAIT_PARAMS_REQUIRED"))?;
+            return timeout(budget, async {
+                let result = self.wait(caller, session_id, params).await?;
+                ensure!(result["satisfied"] == true, "WAIT_TIMEOUT");
+                self.refresh_state(session_id).await
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("WAIT_TIMEOUT"))?;
+        }
+        let _permit = self.agent_permit(session_id).await?;
+        match timeout(budget, self.execute_single_step(caller, session_id, step)).await {
+            Ok(Ok(state)) => Ok(state),
+            result => {
+                if let Ok(input) = self.input_for(session_id).await {
+                    let _ = input.release_all().await;
+                }
+                result.map_err(|_| anyhow::anyhow!("ACTION_TIMEOUT"))?
+            }
+        }
+    }
+
     async fn execute_single_step(
         &self,
         caller: &AgentTokenRecord,
         session_id: &str,
         step: &ActionStepParams,
     ) -> Result<CurrentState> {
-        let _permit = self.agent_permit(session_id).await?;
         let current = self.refresh_state(session_id).await?;
         let revision = step.target_revision.unwrap_or(current.target_revision);
         let input = self.input_for(session_id).await?;

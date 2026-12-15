@@ -168,6 +168,7 @@ fn default_observe_mode() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ActionStepParams {
+    pub wait: Option<WaitParams>,
     pub action: String,
     pub target: Option<String>,
     pub target_revision: Option<u64>,

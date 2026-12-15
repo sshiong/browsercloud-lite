@@ -27,3 +27,7 @@ LITE_WARM_POOL_SIZE 默认为 0，上限 4，受 LITE_MAX_SESSIONS 和机器压�
 ## 增量观察
 
 POST /observe 或 MCP browser_observe 使用 mode=diff，优先传上次完整 stateCursor 到 since_cursor，兼容 since_state_version。保留最近 8 个不同版本。fullRequired 为真时用 summary 整体替换并记录新游标，否则按 removed_target_refs 删除、upserted_targets 更新。动作使用 element_id，跨文档重新观察。
+
+## 批处理
+
+POST /act-batch 或 browser_act_batch 的 steps 包含 1–20 个动作，支持 {"action":"wait","wait":{"mode":"app_condition","text":"完成","timeout_ms":2000}}。max_duration_ms 默认 60000，上限 180000，包含在途步骤。返回 steps 的零基 index、status、durationMs、error。默认遇错停止，超时或 CONTROL_BUSY 强制停止。单次 /act 上限 30 秒，独立 /wait 由 LITE_DEFAULT_WAIT_TIMEOUT_MS 和 LITE_MAX_WAIT_TIMEOUT_MS 控制，默认 300000 和 900000。
