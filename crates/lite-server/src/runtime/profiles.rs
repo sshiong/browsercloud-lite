@@ -280,6 +280,7 @@ impl LiteRuntime {
         let prof_lock = self.profile_lock(profile_id).await;
         let _prof_guard = prof_lock.lock().await;
 
+        self.store.check_profile_local(profile_id)?;
         ensure!(
             self.store.get_profile(profile_id)?.is_some(),
             "PROFILE_NOT_FOUND"

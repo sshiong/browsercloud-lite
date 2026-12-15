@@ -166,6 +166,13 @@ impl LiteStore {
             );
             CREATE INDEX IF NOT EXISTS idx_browser_sessions_owner ON browser_sessions(owner_agent_id);
             CREATE INDEX IF NOT EXISTS idx_browser_sessions_profile ON browser_sessions(profile_id);
+            CREATE TABLE IF NOT EXISTS fleet_exports (
+                profile_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL,
+                destination TEXT NOT NULL, sealed BLOB
+            );
+            CREATE TABLE IF NOT EXISTS fleet_imports (
+                transfer_id TEXT PRIMARY KEY, receipt TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS profiles (
                 profile_id TEXT PRIMARY KEY,
@@ -380,6 +387,88 @@ impl LiteStore {
                 )?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn enable_durable_transfers(&self) -> Result<()> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        db.pragma_update(None, "synchronous", "FULL")?;
+        Ok(())
+    }
+
+    pub(crate) fn check_profile_local(&self, pid: &str) -> Result<()> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        let gone: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleet_exports WHERE profile_id=?1)",
+            [pid],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(!gone, "PROFILE_MOVED");
+        Ok(())
+    }
+
+    pub(crate) fn export_blob(&self, sid: &str, dest: &str) -> Result<Option<Vec<u8>>> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        let row: Option<(String, Option<Vec<u8>>)> = db
+            .query_row(
+                "SELECT destination,sealed FROM fleet_exports WHERE session_id=?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((destination, body)) = row {
+            anyhow::ensure!(dest == destination, "TRANSFER_DESTINATION_LOCKED");
+            return Ok(Some(body.context("TRANSFER_ALREADY_ACKNOWLEDGED")?));
+        }
+        Ok(None)
+    }
+    pub(crate) fn commit_export(
+        &self,
+        pid: &str,
+        sid: &str,
+        dest: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let mut db = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO fleet_exports VALUES(?1,?2,?3,?4)",
+            params![pid, sid, dest, bytes],
+        )?;
+        tx.execute(
+            "UPDATE browser_sessions SET state='CLOSED' WHERE profile_id=?1",
+            [pid],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(crate) fn finish_export(&self, sid: &str, dest: &str) -> Result<()> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        anyhow::ensure!(
+            db.execute(
+                "UPDATE fleet_exports SET sealed=NULL WHERE session_id=?1 AND destination=?2",
+                params![sid, dest]
+            )? == 1,
+            "TRANSFER_NOT_FOUND"
+        );
+        Ok(())
+    }
+    pub(crate) fn import_receipt(&self, id: &str) -> Result<Option<String>> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        Ok(db
+            .query_row(
+                "SELECT receipt FROM fleet_imports WHERE transfer_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    pub(crate) fn record_import(&self, id: &str, receipt: &str) -> Result<()> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        db.execute(
+            "INSERT INTO fleet_imports VALUES(?1,?2)",
+            params![id, receipt],
+        )?;
         Ok(())
     }
 

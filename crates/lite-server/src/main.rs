@@ -36,6 +36,9 @@ fn run_healthcheck(port: u16) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if let Some(path) = std::env::var_os("LITE_FLEET_CONFIG") {
+        return lite_server::fleet::serve(path.into(), shutdown_signal()).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         let port = std::env::var("LITE_BIND_ADDR")
             .ok()

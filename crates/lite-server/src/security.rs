@@ -65,6 +65,10 @@ pub fn validate_navigation_url_with_policy(
         "NAVIGATION_URL_INVALID"
     );
     let parsed = Url::parse(trimmed).map_err(|_| anyhow::anyhow!("NAVIGATION_URL_INVALID"))?;
+    ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "NAVIGATION_CREDENTIALS_FORBIDDEN"
+    );
     let scheme = parsed.scheme();
     ensure!(
         scheme == "http" || scheme == "https",

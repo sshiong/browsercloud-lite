@@ -63,13 +63,8 @@ impl LiteRuntime {
         let state = self.refresh_state(session_id).await?;
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
-        self.store.record_audit(
-            &caller.agent_id,
-            Some(session_id),
-            "NAVIGATE",
-            "OK",
-            Some(&state.url),
-        );
+        self.store
+            .record_audit(&caller.agent_id, Some(session_id), "NAVIGATE", "OK", None);
         self.events.publish(
             "session.navigated",
             &caller.agent_id,

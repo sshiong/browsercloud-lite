@@ -88,18 +88,24 @@ fn load_bearer_token() -> Result<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let endpoint =
-        env::var("MCP_HTTP_URL").unwrap_or_else(|_| "http://127.0.0.1:8130/mcp".to_owned());
-    let bearer = load_bearer_token()?;
     let timeout_secs: u64 = env::var("MCP_BRIDGE_TIMEOUT_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(60)
         .clamp(5, 300);
 
-    let client = Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()?;
+    let timeout = Duration::from_secs(timeout_secs);
+    let (client, endpoint, bearer) = if let Some(config) = env::var_os("LITE_FLEET_CONFIG") {
+        lite_server::fleet::bridge(config.into(), timeout)?
+    } else {
+        let endpoint =
+            env::var("MCP_HTTP_URL").unwrap_or_else(|_| "http://127.0.0.1:8130/mcp".to_owned());
+        (
+            Client::builder().timeout(timeout).build()?,
+            endpoint,
+            load_bearer_token()?,
+        )
+    };
 
     let stdin = BufReader::new(io::stdin());
     let mut stdout = io::stdout();

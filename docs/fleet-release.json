@@ -1,0 +1,71 @@
+{
+  "build": "release",
+  "warm_ready": true,
+  "parallel": {
+    "nodes": [
+      "B",
+      "C"
+    ],
+    "barrier": true,
+    "elapsed_ms": 1024
+  },
+  "capacity_and_region": true,
+  "stdio_bridge": true,
+  "transport": "TLS_AES_256_GCM_SHA384",
+  "loopback_ms": {
+    "observe": {
+      "samples": 10,
+      "median": 5.8,
+      "max": 6.3
+    },
+    "act": {
+      "samples": 10,
+      "median": 16.0,
+      "max": 18.0
+    }
+  },
+  "screen": {
+    "near_takeover": true,
+    "agent_paused": true,
+    "release": true,
+    "remote_denied": true
+  },
+  "diff_batch": true,
+  "migration": {
+    "source": "B",
+    "dest": "C",
+    "source_running": 0,
+    "api_login_status": "UNVERIFIED",
+    "domains_at_risk": [
+      "127.0.0.1"
+    ],
+    "cookies_matched": 1,
+    "local_keys": 1,
+    "http_only": true,
+    "local_storage": true,
+    "checkpoint_files": 130,
+    "login": "confirmed_by_fixture",
+    "continued": true,
+    "elapsed_ms": 1092
+  },
+  "receipt_recovery_at_capacity": true,
+  "timeout": [
+    {
+      "node": "B",
+      "reason": "TIMEOUT"
+    }
+  ],
+  "pinned_no_replay": true,
+  "failover": {
+    "selected": "C",
+    "skipped": [
+      {
+        "node": "B",
+        "reason": "CONNECT_OR_TLS_FAILED"
+      }
+    ],
+    "agent_restart": true
+  },
+  "no_plaintext_in_config_or_service_db": true,
+  "passed": true
+}

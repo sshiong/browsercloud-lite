@@ -1,0 +1,43 @@
+# Copy this file to each machine. Set LITE_FLEET_ROLE to A, B or C.
+role = "A"
+transfer_key_env = "LITE_FLEET_TRANSFER"
+probe_ms = 1000
+create_ms = 20000
+
+[agent]
+name = "A"
+address = "127.0.0.1"
+port = 8130
+region = "uk"
+token_env = "LITE_FLEET_A_TOKEN"
+cert_env = "LITE_FLEET_A_CERT"
+key_env = "LITE_FLEET_A_KEY"
+
+[[nodes]]
+name = "B"
+address = "127.0.0.1"
+port = 8131
+region = "uk"
+token_env = "LITE_FLEET_B_TOKEN"
+cert_env = "LITE_FLEET_B_CERT"
+key_env = "LITE_FLEET_B_KEY"
+tags = ["web", "英国出口"]
+capacity = 3
+warm_pool = 1
+# Replace with the reference returned by B's encrypted vault before enabling.
+# proxy_ref = "cred_REPLACE_WITH_B_REFERENCE"
+import_private_hosts = []
+
+[[nodes]]
+name = "C"
+address = "127.0.0.1"
+port = 8132
+region = "us"
+token_env = "LITE_FLEET_C_TOKEN"
+cert_env = "LITE_FLEET_C_CERT"
+key_env = "LITE_FLEET_C_KEY"
+tags = ["web", "住宅出口"]
+capacity = 2
+warm_pool = 0
+automation_only = true
+import_private_hosts = []

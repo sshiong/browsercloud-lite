@@ -7,6 +7,7 @@
 pub mod backpressure;
 pub mod egress;
 pub mod events;
+pub mod fleet;
 pub mod mcp;
 pub mod profile;
 pub mod rest;

@@ -2,6 +2,7 @@
 
 mod actions;
 pub(crate) mod files;
+pub(crate) mod migration;
 mod network_policy;
 mod profiles;
 pub(crate) mod proxies;
@@ -651,6 +652,7 @@ impl LiteRuntime {
         params: CreateSessionParams,
         profile_id: String,
     ) -> Result<Value> {
+        self.store.check_profile_local(&profile_id)?;
         let bp = self.backpressure_snapshot().await;
         ensure!(bp.accepts_new_sessions, "NODE_BACKPRESSURE_REJECTED");
 
@@ -1113,6 +1115,17 @@ impl LiteRuntime {
     }
 
     async fn ensure_running_locked(&self, record: &SessionRecord) -> Result<()> {
+        self.start_locked(record, false).await
+    }
+
+    async fn start_locked(&self, record: &SessionRecord, importing: bool) -> Result<()> {
+        self.store.check_profile_local(&record.profile_id)?;
+        ensure!(
+            self.store
+                .get_session(&record.session_id)?
+                .is_some_and(|s| s.state != "CLOSED"),
+            "SESSION_CLOSED"
+        );
         let existing_key = self
             .live
             .lock()
@@ -1251,7 +1264,12 @@ impl LiteRuntime {
 
                     let spec = RuntimeSpec {
                         session_id: record.session_id.clone(),
-                        runtime_build_id: "lite-chromium-v1".to_owned(),
+                        runtime_build_id: if importing {
+                            "lite-import-v1"
+                        } else {
+                            "lite-chromium-v1"
+                        }
+                        .to_owned(),
                         profile_dir,
                         cache_dir,
                         proxy_server,
@@ -1325,7 +1343,7 @@ impl LiteRuntime {
             (session_id.to_owned(), None)
         };
         self.collector.unregister_runtime(session_id).await;
-        let _ = self.supervisor.stop(&runtime_key).await;
+        self.supervisor.stop(&runtime_key).await?;
         if let Some((warm_profile_dir, target_profile_dir, warm_cache_dir)) = warm_handoff {
             if warm_profile_dir.exists() {
                 if let Some(parent) = target_profile_dir.parent() {
@@ -1354,7 +1372,21 @@ impl LiteRuntime {
     }
 
     async fn refresh_state(&self, session_id: &str) -> Result<CurrentState> {
-        let state = self.collector.collect_current_state(session_id).await?;
+        // A click may have committed a new document between DOM and AX reads.
+        // Only repeat the read, never the action that triggered navigation.
+        let mut retries = 3;
+        let state = loop {
+            match self.collector.collect_current_state(session_id).await {
+                Err(e)
+                    if retries > 0
+                        && state_collector::snapshot_failure_reason(&e) == "DOCUMENT_CHANGED" =>
+                {
+                    retries -= 1;
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                result => break result?,
+            }
+        };
         if let Ok(ws) = self.collector.active_page_websocket(session_id).await {
             if let Ok(input) = self.input_for(session_id).await {
                 input.rebind(&ws).await?;

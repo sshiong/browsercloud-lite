@@ -1,5 +1,7 @@
 # BrowserCloud Lite
 
+多节点部署见 [统一配置与接口](docs/fleet.md)、[TOML 示例](examples/fleet.toml) 和 [双节点实测](docs/fleet-release.json)。以下为未设置 LITE_FLEET_CONFIG 时的单机用法。
+
 独立四 crate 工作区，源自 sshiong/agent-browser-cloud 的 34444ded，包含 d11efbf9、f58bf68a。仅保留 L0，不接入企业 OpenAPI。使用非 root 用户和 Rust stable，运行 cargo build --release -p lite-server。配置绝对路径 CHROMIUM_PATH、私有 LITE_DATA_DIR、LITE_BIND_ADDR（优先于 LITE_PORT，默认回环 8130）。首次启动通过进程环境注入随机 LITE_BOOTSTRAP_TOKEN。只通过受信本机或加密通道使用。
 
 所有会话接口以 /api/v1/lite/sessions/{sessionId} 为前缀，使用 Authorization Bearer 和 JSON。POST /api/v1/lite/sessions 接受 start_url、allowed_private_hosts（管理员）等，POST /observe 接受空对象。GET /healthz 无须认证。

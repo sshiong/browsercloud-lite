@@ -331,7 +331,24 @@ async fn rest_create_session(
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    match rt.create_session(&caller, params).await {
+    // A routing timeout may drop the HTTP future in the middle of launching
+    // Chromium. Finish the state transition and retire unclaimed blank slots.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let blank = params.start && params.profile_id.is_none() && params.start_url.is_none();
+        let result = rt.create_session(&caller, params).await;
+        if let Err(Ok(v)) = send.send(result) {
+            if let Some(id) = v["session"]["sessionId"].as_str().filter(|_| blank) {
+                let _ = rt
+                    .close_session(&caller, id, CloseSessionParams { hibernate: false })
+                    .await;
+            }
+        }
+    });
+    match receive
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("CREATE_INTERRUPTED")))
+    {
         Ok(val) => (StatusCode::CREATED, Json(val)).into_response(),
         Err(err) => map_runtime_error(err).into_response(),
     }

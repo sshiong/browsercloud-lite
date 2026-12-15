@@ -62,7 +62,7 @@ pub struct CheckpointManifest {
     pub total_raw_bytes: u64,
 }
 
-fn chunk_path(checkpoints_root: &Path, sha256: &str) -> Result<PathBuf> {
+pub(crate) fn chunk_path(checkpoints_root: &Path, sha256: &str) -> Result<PathBuf> {
     ensure!(
         sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
         "PROFILE_CHUNK_HASH_INVALID"
@@ -277,6 +277,10 @@ fn restore_v2_chunks(
                 break;
             }
             hasher.update(&buf[..n]);
+            ensure!(
+                written + n as u64 <= entry.raw_bytes,
+                "PROFILE_CHUNK_INTEGRITY_MISMATCH"
+            );
             out.write_all(&buf[..n])?;
             written += n as u64;
         }

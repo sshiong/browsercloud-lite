@@ -1190,13 +1190,22 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
 
         let mut command = tokio::process::Command::new(&self.chromium_binary);
         command.env_remove("LITE_BOOTSTRAP_TOKEN");
+        if std::env::var_os("LITE_FLEET_CONFIG").is_some() {
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("LITE_FLEET_") {
+                    command.env_remove(name);
+                }
+            }
+        }
+        if spec.runtime_build_id != "lite-import-v1" {
+            command.arg("--restore-last-session");
+        }
         command
             .arg(format!("--user-data-dir={}", spec.profile_dir.display()))
             .arg(format!("--disk-cache-dir={}", spec.cache_dir.display()))
             .arg(format!("--remote-debugging-port={}", spec.cdp_port))
             .arg("--remote-debugging-address=127.0.0.1")
             .arg("--no-first-run")
-            .arg("--restore-last-session")
             .arg("--disable-background-networking")
             .arg("--disable-sync")
             .arg("--disable-translate")
@@ -1455,16 +1464,9 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         if let Some(cgroup) = runtime.cgroup.as_ref() {
             cgroup.kill_all();
         }
-        if timeout(Duration::from_secs(10), runtime.child.wait())
+        timeout(Duration::from_secs(10), runtime.child.wait())
             .await
-            .is_err()
-        {
-            tracing::warn!(
-                session_id,
-                pid = runtime.handle.pid,
-                "Timed out waiting for Chromium to exit"
-            );
-        }
+            .context("CHROMIUM_EXIT_UNCONFIRMED")??;
         if let Some(mut desktop) = runtime.desktop {
             Self::stop_child(&mut desktop.vnc, Duration::from_secs(2)).await;
             Self::stop_child(&mut desktop.xvfb, Duration::from_secs(2)).await;

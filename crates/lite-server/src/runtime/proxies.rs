@@ -82,7 +82,7 @@ pub(crate) async fn create(
     }
 }
 impl LiteRuntime {
-    pub(super) fn proxy_config(&self, owner: &str, raw: &str) -> Result<UpstreamProxyConfig> {
+    pub(crate) fn proxy_config(&self, owner: &str, raw: &str) -> Result<UpstreamProxyConfig> {
         if !raw.starts_with("cred_") {
             return UpstreamProxyConfig::new(raw, None, None);
         }

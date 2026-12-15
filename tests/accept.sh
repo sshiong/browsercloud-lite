@@ -10,3 +10,4 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 for stage in screen motion files warm diff batch profile grants idle proxy; do
     python3 tests/smoke.py "$stage"
 done
+python3 tests/fleet.py
