@@ -565,6 +565,7 @@ async fn mcp(State(f): State<Arc<Fleet>>, Json(req): Json<Value>) -> Response {
 async fn screen(
     State(f): State<Arc<Fleet>>,
     Path(id): Path<String>,
+    axum::extract::Query(options): axum::extract::Query<crate::runtime::screen::Options>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let p = match f.lookup(&id) {
@@ -572,7 +573,17 @@ async fn screen(
         Ok(_) => return StatusCode::FORBIDDEN.into_response(),
         Err(e) => return e.into_response(),
     };
-    let url = format!("wss://{}{ROOT}/{id}/screen", p.config.endpoint.authority());
+    if !options.valid() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut url = format!(
+        "wss://{}{ROOT}/{id}/screen?format={}",
+        p.config.endpoint.authority(),
+        options.format
+    );
+    if let Some(fps) = options.fps {
+        url.push_str(&format!("&fps={fps}"));
+    }
     let Ok(mut request) = url.into_client_request() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -581,7 +592,7 @@ async fn screen(
     };
     auth.set_sensitive(true);
     request.headers_mut().insert("Authorization", auth);
-    let Ok(Ok((mut server, _))) = tokio::time::timeout(
+    let Ok(Ok((server, _))) = tokio::time::timeout(
         Duration::from_secs(6),
         tokio_tungstenite::connect_async_tls_with_config(
             request,
@@ -594,38 +605,54 @@ async fn screen(
     else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    upgrade.max_message_size(16384).max_frame_size(16384).on_upgrade(move |mut client| async move {
-        // The upstream WebSocket stack handles node pings automatically. Track
-        // the viewer independently so a dead viewer cannot retain control.
-        let mut last_seen = Instant::now();
-        let deadline = Duration::from_millis(500);
-        loop {
-            let out = tokio::select! {
-                front = client.recv() => {
-                    last_seen = Instant::now();
-                    match front {
-                        Some(Ok(Message::Text(text))) => {
-                            if !matches!(tokio::time::timeout(deadline,server.send(Wire::Text(text))).await,Ok(Ok(()))) {
+    upgrade
+        .max_message_size(16384)
+        .max_frame_size(16384)
+        .on_upgrade(move |client| async move {
+            let (mut viewer_tx, mut viewer_rx) = client.split();
+            let (mut node_tx, mut node_rx) = server.split();
+            let deadline = Duration::from_millis(500);
+            // Keep both directions live even while a large JPEG is being flushed.
+            // Only inbound viewer traffic (including pongs) renews the input lease.
+            let input = async {
+                while let Ok(Some(Ok(msg))) =
+                    tokio::time::timeout(Duration::from_secs(20), viewer_rx.next()).await
+                {
+                    match msg {
+                        Message::Text(text) => {
+                            if !matches!(
+                                tokio::time::timeout(deadline, node_tx.send(Wire::Text(text)))
+                                    .await,
+                                Ok(Ok(()))
+                            ) {
                                 break;
                             }
-                            continue;
                         }
-                        Some(Ok(Message::Pong(_) | Message::Ping(_))) => continue,
+                        Message::Pong(_) | Message::Ping(_) => continue,
                         _ => break,
                     }
-                },
-                back = server.next() => match back {
-                    Some(Ok(Wire::Text(text))) => Message::Text(text),
-                    Some(Ok(Wire::Ping(data))) => Message::Ping(data),
-                    Some(Ok(Wire::Pong(_))) => continue,
-                    _ => break,
-                },
-                _ = tokio::time::sleep(Duration::from_secs(20)) => break,
+                }
             };
-            if last_seen.elapsed() >= Duration::from_secs(20) ||
-               !matches!(tokio::time::timeout(deadline,client.send(out)).await,Ok(Ok(()))) {
-                break;
+            let output = async {
+                while let Some(Ok(msg)) = node_rx.next().await {
+                    let out = match msg {
+                        Wire::Text(text) => Message::Text(text),
+                        Wire::Binary(bytes) => Message::Binary(bytes),
+                        Wire::Ping(data) => Message::Ping(data),
+                        Wire::Pong(_) => continue,
+                        _ => break,
+                    };
+                    if !matches!(
+                        tokio::time::timeout(deadline, viewer_tx.send(out)).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = input => (),
+                _ = output => (),
             }
-        }
-    })
+        })
 }

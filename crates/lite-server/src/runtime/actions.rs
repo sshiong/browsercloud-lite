@@ -651,7 +651,7 @@ impl LiteRuntime {
         session_id: &str,
         step: &ActionStepParams,
     ) -> Result<Arc<CurrentState>> {
-        let current = self.refresh_state(session_id).await?;
+        let (current, ws) = self.refresh_bound(session_id).await?;
         let resolved;
         let step = if let Some(locator) = &step.locator {
             ensure!(step.target.is_none(), "LOCATOR_AND_TARGET_CONFLICT");
@@ -665,6 +665,7 @@ impl LiteRuntime {
         };
         let revision = step.target_revision.unwrap_or(current.target_revision);
         let input = self.input_for(session_id).await?;
+        input.rebind(&ws).await?;
         let action = step.action.trim().to_ascii_lowercase();
 
         match action.as_str() {
@@ -828,7 +829,8 @@ impl LiteRuntime {
                     .await?;
                 let cx = (target.bounds.x + target.bounds.width / 2.0).round() as i32;
                 let cy = (target.bounds.y + target.bounds.height / 2.0).round() as i32;
-                let mut seq = input.ledger_snapshot().await.last_sequence;
+                let ledger = input.ledger_snapshot().await;
+                let mut seq = ledger.last_sequence;
                 let mut next = || {
                     seq = seq.saturating_add(1);
                     seq
@@ -841,8 +843,14 @@ impl LiteRuntime {
                                 .await?
                         }
                         "click" | "click_target" => {
-                            glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
-                                .await?;
+                            // A redundant mouseMoved can wait for a compositor frame.
+                            // A press already carries the exact ledger coordinates.
+                            if (ledger.pointer_x, ledger.pointer_y) != (cx, cy)
+                                || ledger.last_sequence == 0
+                            {
+                                glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
+                                    .await?;
+                            }
                             input.mouse_click(0, 1, next()).await?;
                         }
                         "double_click" => {

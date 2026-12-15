@@ -281,6 +281,7 @@ struct WarmInstance {
 }
 
 struct LiveSessionState {
+    screen: Option<screen::Feed>,
     files: Arc<files::Transfers>,
     control: Arc<Mutex<()>>,
     runtime_key: String,
@@ -1302,6 +1303,7 @@ impl LiteRuntime {
                 live.insert(
                     record.session_id.clone(),
                     LiveSessionState {
+                        screen: None,
                         files,
                         control: Default::default(),
                         runtime_key,
@@ -1374,6 +1376,10 @@ impl LiteRuntime {
     }
 
     async fn refresh_state(&self, session_id: &str) -> Result<Arc<CurrentState>> {
+        Ok(self.refresh_bound(session_id).await?.0)
+    }
+
+    async fn refresh_bound(&self, session_id: &str) -> Result<(Arc<CurrentState>, String)> {
         // A click may have committed a new document between DOM and AX reads.
         // Only repeat the read, never the action that triggered navigation.
         let mut retries = 3;
@@ -1389,7 +1395,7 @@ impl LiteRuntime {
                 result => break result?,
             }
         };
-        self.input_for(session_id).await?.rebind(&ws).await?;
+
         let state = Arc::new(state);
         let mut live = self.live.lock().await;
         if let Some(entry) = live.get_mut(session_id) {
@@ -1402,7 +1408,7 @@ impl LiteRuntime {
                 entry.last_states.drain(0..drop_count);
             }
         }
-        Ok(state)
+        Ok((state, ws))
     }
 
     async fn input_for(&self, session_id: &str) -> Result<Arc<CdpDesktopInput>> {

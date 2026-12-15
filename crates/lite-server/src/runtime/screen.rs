@@ -1,6 +1,7 @@
 //! One input lane per live browser. A viewer only owns it between takeover and release.
 use super::*;
 use crate::rest::{authorize, map_runtime_error};
+use axum::extract::{ws::WebSocket, Query};
 use axum::{
     extract::{
         ws::{Message, WebSocketUpgrade},
@@ -9,9 +10,13 @@ use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
+use std::sync::OnceLock;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as Wire;
+
 type Permit = tokio::sync::OwnedMutexGuard<()>;
 
 impl LiteRuntime {
@@ -36,7 +41,7 @@ enum Command {
     Move { x: i32, y: i32 },
     Down { button: u8 },
     Up { button: u8 },
-    Click,
+    Click { x: Option<i32>, y: Option<i32> },
     KeyDown { key: String },
     KeyUp { key: String },
     Text { text: String },
@@ -48,18 +53,21 @@ async fn dispatch(
     permit: &mut Option<Permit>,
     control: &Arc<Mutex<()>>,
     input: &CdpDesktopInput,
+    url: &str,
 ) -> Result<()> {
     if matches!(cmd, Command::Takeover) {
         ensure!(permit.is_none(), "CONTROL_BUSY");
         let p = timeout(Duration::from_secs(2), control.clone().lock_owned())
             .await
             .context("CONTROL_BUSY")?;
+        input.rebind(url).await?;
         input.release_all().await?;
         *permit = Some(p);
         return Ok(());
     }
     ensure!(permit.is_some(), "TAKEOVER_REQUIRED");
-    let seq = input.ledger_snapshot().await.last_sequence + 1;
+    let ledger = input.ledger_snapshot().await;
+    let seq = ledger.last_sequence + 1;
     match cmd {
         Command::Takeover => unreachable!(),
         Command::Release => {
@@ -73,9 +81,30 @@ async fn dispatch(
             );
             input.mouse_move(x, y, seq).await?
         }
-        Command::Down { button } => input.mouse_down(button, seq).await?,
-        Command::Up { button } => input.mouse_up(button, seq).await?,
-        Command::Click => input.mouse_click(0, 1, seq).await?,
+        Command::Down { button } => {
+            ensure!(
+                !ledger.pressed_buttons.contains(&button),
+                "BUTTON_ALREADY_DOWN"
+            );
+            input.mouse_down(button, seq).await?
+        }
+        Command::Up { button } => {
+            ensure!(ledger.pressed_buttons.contains(&button), "BUTTON_NOT_DOWN");
+            input.mouse_up(button, seq).await?
+        }
+        Command::Click { x, y } => {
+            ensure!(ledger.pressed_buttons.is_empty(), "DRAG_IN_PROGRESS");
+            let moved = match (x, y) {
+                (Some(x), Some(y)) if (x, y) == (ledger.pointer_x, ledger.pointer_y) => 0,
+                (Some(x), Some(y)) if (0..16384).contains(&x) && (0..16384).contains(&y) => {
+                    input.mouse_move(x, y, seq).await?;
+                    1
+                }
+                (None, None) => 0,
+                _ => bail!("INVALID_POINT"),
+            };
+            input.mouse_click(0, 1, seq + moved).await?;
+        }
         Command::KeyDown { key } => input.key_down(actions::parse_input_key(&key)?, seq).await?,
         Command::KeyUp { key } => input.key_up(actions::parse_input_key(&key)?, seq).await?,
         Command::Text { text } => input.insert_text(&text, seq).await?,
@@ -88,74 +117,281 @@ async fn dispatch(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Options {
+    pub fps: Option<u32>,
+    #[serde(default = "default_format")]
+    pub format: String,
+}
+fn default_format() -> String {
+    "json".into()
+}
+impl Options {
+    pub fn valid(&self) -> bool {
+        self.fps.is_none_or(|fps| (1..=60).contains(&fps))
+            && matches!(self.format.as_str(), "jpeg" | "json")
+    }
+}
+
+// The producer never waits for viewers. Late subscribers can see the latest
+// static frame, and each encoding is materialized at most once per frame.
+struct Frame {
+    data: String,
+    metadata: Value,
+    text: OnceLock<String>,
+    bytes: OnceLock<Option<Vec<u8>>>,
+}
+impl Frame {
+    fn message(&self, binary: bool) -> Result<Message> {
+        if binary {
+            let data = self.bytes.get_or_init(|| STANDARD.decode(&self.data).ok());
+            Ok(Message::Binary(data.clone().context("BAD_JPEG")?))
+        } else {
+            let text = self
+                .text
+                .get_or_init(|| json!({"jpeg":self.data,"metadata":self.metadata}).to_string());
+            Ok(Message::Text(text.clone()))
+        }
+    }
+}
+type Latest = Option<Arc<Frame>>;
+pub(super) struct Feed {
+    url: String,
+    sender: std::sync::Weak<watch::Sender<Latest>>,
+}
+fn subscribe(live: &mut LiveSessionState, url: &str) -> watch::Receiver<Latest> {
+    if let Some(feed) = live.screen.as_ref().filter(|f| f.url == url) {
+        if let Some(tx) = feed.sender.upgrade().filter(|tx| tx.receiver_count() > 0) {
+            let mut rx = tx.subscribe();
+            if rx.borrow().is_some() {
+                rx.mark_changed();
+            }
+            return rx;
+        }
+    }
+    let (tx, rx) = watch::channel(None);
+    let tx = Arc::new(tx);
+    live.screen = Some(Feed {
+        url: url.into(),
+        sender: Arc::downgrade(&tx),
+    });
+    let url = url.to_owned();
+    tokio::spawn(async move {
+        let _ = capture(&url, tx).await;
+    });
+    rx
+}
+
+async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
+    let (mut cdp, _) = timeout(
+        Duration::from_secs(3),
+        tokio_tungstenite::connect_async_with_config(url, None, true),
+    )
+    .await??;
+    cdp.send(Wire::Text(json!({"id":1,"method":"Page.startScreencast","params":{"format":"jpeg","quality":70,"everyNthFrame":1}}).to_string())).await?;
+    let mut id = 1u64;
+    loop {
+        let msg = tokio::select! {
+            _=tx.closed()=>break,
+            msg=cdp.next()=>msg,
+        };
+        let Some(Ok(Wire::Text(s))) = msg else { break };
+        let mut v: Value = serde_json::from_str(&s)?;
+        ensure!(v.get("error").is_none(), "SCREEN_FAILED");
+        if v["method"] != "Page.screencastFrame" {
+            continue;
+        }
+        let p = &mut v["params"];
+        id += 1;
+        timeout(Duration::from_secs(1),cdp.send(Wire::Text(json!({"id":id,"method":"Page.screencastFrameAck","params":{"sessionId":p["sessionId"]}}).to_string()))).await??;
+        let Value::String(data) = p["data"].take() else {
+            break;
+        };
+        let frame = Frame {
+            data,
+            metadata: p["metadata"].take(),
+            text: OnceLock::new(),
+            bytes: OnceLock::new(),
+        };
+        if tx.send(Some(Arc::new(frame))).is_err() {
+            break;
+        }
+    }
+    let _ = timeout(
+        Duration::from_millis(500),
+        cdp.send(Wire::Text(
+            json!({"id":id+1,"method":"Page.stopScreencast"}).to_string(),
+        )),
+    )
+    .await;
+    Ok(())
+}
+
+async fn write_view(
+    mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
+    mut frames: watch::Receiver<Latest>,
+    mut replies: mpsc::Receiver<(Message, bool)>,
+    options: Options,
+) -> Result<()> {
+    let mut boost_until = tokio::time::Instant::now();
+    let mut next = tokio::time::Instant::now();
+    let mut pending = false;
+    loop {
+        let out = tokio::select! {
+            biased;
+            msg=replies.recv()=>{
+                let (msg,interactive)=msg.context("DISCONNECTED")?;
+                if options.fps.is_none() && interactive {
+                    let now=tokio::time::Instant::now();
+                    if now>=boost_until {next=now;}
+                    boost_until=now+Duration::from_millis(500);
+                }
+                msg
+            },
+            _=tokio::time::sleep_until(next),if pending=>{
+                pending=false;
+                let now=tokio::time::Instant::now();
+                let fps=options.fps.unwrap_or(if now<boost_until {60}else{20});
+                next=now+Duration::from_secs_f64(1./fps as f64);
+                let frame=frames.borrow_and_update().clone().context("FRAME_MISSING")?;
+                frame.message(options.format=="jpeg")?
+            }
+            changed=frames.changed(),if !pending=>{
+                changed?;
+                pending=true;
+                continue;
+            }
+        };
+        timeout(Duration::from_millis(500), sink.send(out)).await??;
+    }
+}
+
 pub(crate) async fn upgrade(
     State(rt): State<Arc<LiteRuntime>>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    Query(options): Query<Options>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let caller = match authorize(&rt, &headers, "admin") {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let _active = rt.begin_active_op(&id);
+    if !options.valid() {
+        return axum::http::StatusCode::BAD_REQUEST.into_response();
+    }
+    let active = rt.begin_active_op(&id);
     let url = match rt.active_page_ws_for_agent(&caller, &id).await {
         Ok(v) => v,
         Err(e) => return map_runtime_error(e).into_response(),
     };
-    let (control, input) = match rt.live.lock().await.get(&id) {
-        Some(s) => (s.control.clone(), s.input.clone()),
+    let (control, input, frames) = match rt.live.lock().await.get_mut(&id) {
+        Some(s) => (s.control.clone(), s.input.clone(), subscribe(s, &url)),
         None => return axum::http::StatusCode::CONFLICT.into_response(),
     };
-    ws.max_message_size(16384).max_frame_size(16384).on_upgrade(move|mut client|async move{
-        let _guard=_active;
-        let mut permit=None;
-        let Ok(Ok((mut cdp,_)))=timeout(Duration::from_secs(3),tokio_tungstenite::connect_async(&url)).await else{return};
-        let run=async{
-            cdp.send(Wire::Text(json!({"id":1,"method":"Page.startScreencast","params":{"format":"jpeg","quality":70,"everyNthFrame":1}}).to_string())).await?;
-            // Always deliver the most recent frame, even when a burst ends inside the rate window.
-            let mut next=tokio::time::Instant::now();
-            let mut pending=None;
-            let mut tick=tokio::time::interval(Duration::from_secs(5));
-            let mut seen=Instant::now();
-            loop{
-                let out=tokio::select!{
-                    _=tokio::time::sleep_until(next), if pending.is_some()=>{
-                        next=tokio::time::Instant::now()+Duration::from_millis(50);
-                        pending.take().expect("guarded latest frame")
-                    }
+    let serve = move |client: WebSocket| async move {
+        let _guard = active;
+        let (sink, mut source) = client.split();
+        let (tx, replies) = mpsc::channel(32);
+        // Finish in-flight input before releasing ownership, even if the
+        // outgoing socket stalls while a key-down acknowledgement is pending.
+        let writer = tokio::spawn(write_view(sink, frames, replies, options));
+        let mut permit = None;
+        let read = async {
+            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            let mut seen = Instant::now();
+            let mut last = None;
+            loop {
+                let msg = tokio::select! {
                     _=tick.tick()=>{
                         ensure!(seen.elapsed()<Duration::from_secs(20)&&authorize(&rt,&headers,"admin").is_ok(),"EXPIRED");
                         ensure!(rt.collector.active_page_websocket(&id).await?==url,"PAGE_CHANGED");
-                        Message::Ping(vec![])
-                    }
-                    msg=client.recv()=>{
-                        seen=Instant::now();
-                        let text=match msg{Some(Ok(Message::Text(s)))=>s,Some(Ok(Message::Pong(_)|Message::Ping(_)))=>continue,_=>break};
-                        let cmd:Command=serde_json::from_str(&text)?;
-                        let change=matches!(cmd,Command::Takeover|Command::Release);
-                        let ok=dispatch(cmd,&mut permit,&control,&input).await.is_ok();
-                        if ok&&change{rt.store.record_audit(&caller.agent_id,Some(&id),if permit.is_some(){"TAKEOVER"}else{"RELEASE"},"OK",None);}
-                        Message::Text(json!({"ok":ok,"control":permit.is_some()}).to_string())
-                    }
-                    msg=cdp.next()=>{
-                        let Some(Ok(Wire::Text(s)))=msg else{break};
-                        let v:Value=serde_json::from_str(&s)?;
-                        ensure!(v.get("error").is_none(),"SCREEN_FAILED");
-                        if v["method"]!="Page.screencastFrame"{continue}
-                        let p=&v["params"];
-                        timeout(Duration::from_secs(1),cdp.send(Wire::Text(json!({"id":2,"method":"Page.screencastFrameAck","params":{"sessionId":p["sessionId"]}}).to_string()))).await??;
-                        pending=Some(Message::Text(json!({"jpeg":p["data"],"metadata":p["metadata"]}).to_string()));
+                        tx.try_send((Message::Ping(vec![]),false))?;
                         continue
                     }
+                    _=tx.closed()=>break,
+                    msg=source.next()=>msg,
                 };
-                // No unbounded frame queue. Drop a stalled viewer and its lease.
-                timeout(Duration::from_millis(500),client.send(out)).await??;
+                seen = Instant::now();
+                let text = match msg {
+                    Some(Ok(Message::Text(s))) => s,
+                    Some(Ok(Message::Pong(_) | Message::Ping(_))) => continue,
+                    _ => break,
+                };
+                let mut value: Value = serde_json::from_str(&text)?;
+                let seq = value
+                    .as_object_mut()
+                    .context("BAD_COMMAND")?
+                    .remove("seq")
+                    .map(serde_json::from_value::<u64>)
+                    .transpose()?;
+                let cmd: Command = serde_json::from_value(value)?;
+                let change = matches!(cmd, Command::Takeover | Command::Release);
+                let duplicate = seq.zip(last).is_some_and(|(a, b)| a <= b);
+                let mut ok = false;
+                let mut unknown = false;
+                if !duplicate {
+                    if seq.is_some() {
+                        last = seq;
+                    }
+                    if !matches!(cmd, Command::Release) && permit.is_some() {
+                        ensure!(
+                            rt.collector.active_page_websocket(&id).await? == url,
+                            "PAGE_CHANGED"
+                        );
+                    }
+                    match dispatch(cmd, &mut permit, &control, &input, &url).await {
+                        Ok(()) => ok = true,
+                        Err(e) => unknown = e.to_string() == "INPUT_ACK_UNKNOWN",
+                    }
+                    if ok && change && permit.is_some() {
+                        ensure!(
+                            rt.collector.active_page_websocket(&id).await? == url,
+                            "PAGE_CHANGED"
+                        );
+                    }
+                    if ok && change {
+                        rt.store.record_audit(
+                            &caller.agent_id,
+                            Some(&id),
+                            if permit.is_some() {
+                                "TAKEOVER"
+                            } else {
+                                "RELEASE"
+                            },
+                            "OK",
+                            None,
+                        );
+                    }
+                }
+                let mut reply = json!({"ok":ok,"control":permit.is_some()});
+                if let Some(n) = seq {
+                    reply["seq"] = json!(n);
+                }
+                if duplicate {
+                    reply["error"] = json!("STALE_SEQUENCE");
+                }
+                if unknown {
+                    reply["error"] = json!("INPUT_ACK_UNKNOWN");
+                }
+                tx.try_send((Message::Text(reply.to_string()), ok && permit.is_some()))?;
             }
-            Ok::<_,anyhow::Error>(())
+            Ok::<_, anyhow::Error>(())
         };
-        let _=run.await;
-        if permit.is_some(){let _=input.release_all().await;rt.store.record_audit(&caller.agent_id,Some(&id),"DISCONNECT_RELEASE","OK",None);}
-        let _=timeout(Duration::from_millis(500),cdp.send(Wire::Text(json!({"id":3,"method":"Page.stopScreencast"}).to_string()))).await;
-    })
+        let _ = read.await;
+        writer.abort();
+        if permit.is_some() {
+            let _ = input.release_all().await;
+            rt.store.record_audit(
+                &caller.agent_id,
+                Some(&id),
+                "DISCONNECT_RELEASE",
+                "OK",
+                None,
+            );
+        }
+    };
+    ws.max_message_size(16384)
+        .max_frame_size(16384)
+        .on_upgrade(serve)
 }

@@ -37,7 +37,7 @@ HTTPS、WSS 只使用 TLS 1.3 的 AES-256-GCM 套件。客户端信任 A 的证�
 | POST /api/v1/lite/sessions/{id}/act-batch | browser_act_batch | 整批只跨机发送一次，在目标节点按顺序执行并返回逐步结果 |
 | POST /api/v1/lite/sessions/{id}/turn | browser_turn | [原生 SDK](../sdk/rust/README.md) 一次提交动作和等待，返回紧凑视图或增量 |
 | POST /api/v1/lite/sessions/{id}/migrate | browser_migrate | 指定 destination，成功后改用新的 sessionId |
-| GET /api/v1/lite/sessions/{id}/screen | WSS | 只允许同 region 且未标为 automation_only 的节点，沿用 takeover 与 release |
+| GET /api/v1/lite/sessions/{id}/screen | WSS | 只允许同 region 且未标为 automation_only 的节点，支持[独立限速、二进制帧、接管和交还](remote.md) |
 
 ```json
 {"tags":["web","英国出口"],"interactive":true,"prefer_node":"B","start_url":"https://example.org/"}

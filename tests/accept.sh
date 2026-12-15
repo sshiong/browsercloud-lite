@@ -17,3 +17,4 @@ for stage in screen motion files warm diff batch profile grants idle proxy; do
 done
 SDK_TEST=1 python3 tests/fleet.py
 python3 tests/agent.py
+python3 tests/remote.py
