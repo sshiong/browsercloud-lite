@@ -23,3 +23,7 @@ POST /files 仅允许运行会话的创建 Token 或管理员。上传用 {"op":
 ## 预热
 
 LITE_WARM_POOL_SIZE 默认为 0，上限 4，受 LITE_MAX_SESSIONS 和机器压力限制。/healthz 的 warmPoolReady 表示可领取数量。仅空白且没有自定义代理的 Profile 消费预热实例，使用后不回池。保留已有 Profile 和代理的请求冷启动。预热不建立外部网站登录。
+
+## 增量观察
+
+POST /observe 或 MCP browser_observe 使用 mode=diff，优先传上次完整 stateCursor 到 since_cursor，兼容 since_state_version。保留最近 8 个不同版本。fullRequired 为真时用 summary 整体替换并记录新游标，否则按 removed_target_refs 删除、upserted_targets 更新。动作使用 element_id，跨文档重新观察。

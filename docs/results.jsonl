@@ -4,3 +4,4 @@
 {"stage": "files", "health": "UP", "create_ms": [1318.7, 715.4], "observe": true, "upload": true, "download": true, "quota": true, "isolated": true, "passed": true, "seconds": 3.59}
 {"stage": "warm", "health": "UP", "passed": false, "seconds": 11.85}
 {"stage": "warm", "health": "UP", "ready_ms": 2411.8, "create_ms": [594.9, 837.6], "observe": true, "warm_ms": 594.9, "cold_ms": 837.6, "passed": true, "seconds": 4.23}
+{"stage": "diff", "health": "UP", "create_ms": [1368.4], "observe": true, "diff": true, "stable_id": true, "expired": true, "passed": true, "seconds": 3.06}

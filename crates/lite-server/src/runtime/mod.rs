@@ -158,6 +158,7 @@ pub struct ObserveParams {
     #[serde(default)]
     pub element_ids: Vec<String>,
     pub since_state_version: Option<u64>,
+    pub since_cursor: Option<String>,
 }
 
 fn default_observe_mode() -> String {
@@ -1284,6 +1285,9 @@ impl LiteRuntime {
         }
         let mut live = self.live.lock().await;
         if let Some(entry) = live.get_mut(session_id) {
+            entry
+                .last_states
+                .retain(|old| old.state_version != state.state_version);
             entry.last_states.push(state.clone());
             if entry.last_states.len() > 8 {
                 let drop_count = entry.last_states.len() - 8;

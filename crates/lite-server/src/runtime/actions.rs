@@ -163,13 +163,24 @@ impl LiteRuntime {
                 }))
             }
             "diff" => {
-                let since = params
-                    .since_state_version
-                    .ok_or_else(|| anyhow::anyhow!("SINCE_STATE_VERSION_REQUIRED"))?;
+                ensure!(
+                    params.since_state_version.is_some() || params.since_cursor.is_some(),
+                    "SINCE_STATE_VERSION_REQUIRED"
+                );
                 let previous = {
                     let live = self.live.lock().await;
                     live.get(session_id)
-                        .and_then(|s| s.last_states.iter().find(|st| st.state_version == since))
+                        .and_then(|s| {
+                            s.last_states.iter().find(|st| {
+                                params
+                                    .since_state_version
+                                    .is_none_or(|n| st.state_version == n)
+                                    && params
+                                        .since_cursor
+                                        .as_ref()
+                                        .is_none_or(|cursor| state_cursor(st) == *cursor)
+                            })
+                        })
                         .cloned()
                 };
                 match previous {
@@ -1020,7 +1031,7 @@ fn compact_tree_payload(state: &CurrentState) -> Value {
     }
     let mut visible_text = text_parts.join(" · ");
     if visible_text.len() > 4_000 {
-        visible_text.truncate(4_000);
+        visible_text.truncate(visible_text.floor_char_boundary(4_000));
     }
     json!({
         "url": state.url,

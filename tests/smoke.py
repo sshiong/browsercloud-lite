@@ -43,6 +43,10 @@ def observe(s):
  raise AssertionError(str(v)[:350])
 def target(v,role):return next(a['element_id'] for a in v['summary']['targets'] if a['role']==role)
 def click(s,status=200):return call(s+'/act',dict(action='click',target=button),status)
+def mcp(name,s,**params):
+ r=call('/mcp',dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name=name,arguments=dict(session_id=s.split('/')[-1],**params))))['result']
+ assert not r.get('isError'),r
+ return json.loads(r['content'][0]['text'])
 def test():
  global button
  for i in range(100):
@@ -61,6 +65,17 @@ def test():
     results['warm_ms']=results['create_ms'][0]
     observe(create());results['cold_ms']=results['create_ms'][1]
     call(api,{},429)
+ if stage=='diff':
+    editor=target(v,'textbox')
+    mcp('browser_act',a,action='fill',target=editor,value='delta')
+    d=mcp('browser_observe',a,mode='diff',since_cursor=v['stateCursor'])
+    assert not d['fullRequired'] and any(x['element_id']==editor and x['value']=='delta' for x in d['diff']['upserted_targets']),str(d)[:400]
+    for _ in range(5):click(a)
+    expired=call(a+'/observe',dict(mode='diff',since_cursor=v['stateCursor']))
+    assert expired['fullRequired'] and target(expired,'textbox')==editor
+    assert not call(a+'/observe',dict(mode='diff',since_state_version=expired['stateVersion']))['fullRequired']
+    assert call(a+'/observe',dict(mode='diff',since_cursor='stale'))['fullRequired']
+    results.update(diff=True,stable_id=True,expired=True)
  if stage=='files':
     folder=pathlib.Path(data)/'inbox'/a.split('/')[-1];folder.mkdir(parents=True)
     (folder/'ok.txt').write_text('synthetic-upload');(folder/'sym').symlink_to(folder/'ok.txt')

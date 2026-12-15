@@ -367,7 +367,8 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                     "include_hidden": { "type": "boolean", "default": false },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "element_ids": { "type": "array", "items": { "type": "string" } },
-                    "since_state_version": { "type": "integer" }
+                    "since_state_version": { "type": "integer" },
+                    "since_cursor": {"type":"string","description":"Exact prior stateCursor. On fullRequired replace the baseline with summary."}
                 }
             }
         }),
