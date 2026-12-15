@@ -429,21 +429,45 @@ impl Session {
         self.turn(steps, Options::default()).await
     }
     pub async fn turn(&mut self, steps: &[Step], options: Options<'_>) -> Result<Reply> {
+        self.send_turn(steps, options, None).await
+    }
+
+    /// Use a fresh key per logical operation. Retries omit the moving diff
+    /// cursor so they send the same request and receive a self-contained view.
+    /// Requires a server supporting idempotency_key. No automatic retries.
+    pub async fn run_once(&mut self, key: &str, steps: &[Step]) -> Result<Reply> {
+        self.send_turn(steps, Options::default(), Some(key)).await
+    }
+
+    async fn send_turn(
+        &mut self,
+        steps: &[Step],
+        options: Options<'_>,
+        key: Option<&str>,
+    ) -> Result<Reply> {
         #[derive(Serialize)]
         struct Request<'a> {
             steps: &'a [Step],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            idempotency_key: Option<&'a str>,
             since_cursor: Option<&'a str>,
             #[serde(flatten)]
             options: Options<'a>,
         }
         let req = Request {
             steps,
-            since_cursor: self.cursor.as_deref(),
+            idempotency_key: key,
+            since_cursor: if key.is_some() {
+                None
+            } else {
+                self.cursor.as_deref()
+            },
             options,
         };
+        let endpoint = if key.is_some() { "turn-once" } else { "turn" };
         let result = self
             .client
-            .post::<Reply>(&format!("/{}/turn", self.id), &req, 200)
+            .post::<Reply>(&format!("/{}/{endpoint}", self.id), &req, 200)
             .await;
         let reply = match result {
             Ok(r) => r,

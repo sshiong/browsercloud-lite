@@ -86,7 +86,7 @@ fn load_bearer_token() -> Result<String> {
     anyhow::bail!("set MCP_BEARER_TOKEN or MCP_TOKEN_FILE before starting browsercloud-mcp-bridge")
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let timeout_secs: u64 = env::var("MCP_BRIDGE_TIMEOUT_SECONDS")
         .ok()

@@ -6,6 +6,7 @@ pub(crate) mod migration;
 mod network_policy;
 mod profiles;
 pub(crate) mod proxies;
+pub(crate) mod replay;
 pub(crate) mod screen;
 pub mod turn;
 
@@ -33,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use state_collector::{CdpStateCollector, CurrentState};
 use std::collections::HashMap;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -168,7 +168,7 @@ fn default_observe_mode() -> String {
     "tree".to_owned()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ActionStepParams {
     pub locator: Option<turn::Locator>,
@@ -189,7 +189,7 @@ pub struct ActionStepParams {
     pub dialog_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ActBatchParams {
     pub steps: Vec<ActionStepParams>,
@@ -210,7 +210,7 @@ pub struct BatchStepOutcome {
     pub target_revision: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct WaitParams {
     #[serde(default = "default_wait_mode")]
@@ -547,9 +547,6 @@ impl LiteRuntime {
                 break;
             }
             let warm_id = format!("ses_warm_{}", &Uuid::new_v4().simple().to_string()[..12]);
-            let Ok(cdp_port) = allocate_ephemeral_port() else {
-                break;
-            };
             let profile_dir = self.config.data_dir.join("profiles").join(&warm_id);
             let cache_dir = self.config.data_dir.join("cache").join(&warm_id);
             if std::fs::create_dir_all(&profile_dir).is_err()
@@ -570,7 +567,7 @@ impl LiteRuntime {
                 cache_dir: cache_dir.clone(),
                 proxy_server: Some(egress_guard.proxy_url.clone()),
                 display: String::new(),
-                cdp_port,
+                cdp_port: 0,
                 vnc_port: None,
                 extension_dirs: Vec::new(),
                 resource_limits: self.limits.clone(),
@@ -1243,7 +1240,6 @@ impl LiteRuntime {
                     }
                     drop(pool);
                     drop(capacity);
-                    let cdp_port = allocate_ephemeral_port()?;
                     let cache_dir = self.config.data_dir.join("cache").join(&record.session_id);
                     std::fs::create_dir_all(&profile_dir)?;
                     std::fs::create_dir_all(&cache_dir)?;
@@ -1277,7 +1273,7 @@ impl LiteRuntime {
                         cache_dir,
                         proxy_server,
                         display: String::new(),
-                        cdp_port,
+                        cdp_port: 0,
                         vnc_port: None,
                         extension_dirs: Vec::new(),
                         resource_limits: self.limits.clone(),
@@ -1384,7 +1380,7 @@ impl LiteRuntime {
         // Only repeat the read, never the action that triggered navigation.
         let mut retries = 3;
         let (state, ws) = loop {
-            match self.collector.collect_for_input(session_id).await {
+            match self.collector.collect_shared_for_input(session_id).await {
                 Err(e)
                     if retries > 0
                         && state_collector::snapshot_failure_reason(&e) == "DOCUMENT_CHANGED" =>
@@ -1396,7 +1392,6 @@ impl LiteRuntime {
             }
         };
 
-        let state = Arc::new(state);
         let mut live = self.live.lock().await;
         if let Some(entry) = live.get_mut(session_id) {
             entry
@@ -1431,12 +1426,6 @@ fn merge_private_hosts(base: &[String], extra: &[String]) -> Vec<String> {
 
 fn is_running_state(state: &str) -> bool {
     matches!(state, "CREATING" | "RUNNING" | "IDLE" | "RESTORING")
-}
-
-fn allocate_ephemeral_port() -> Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .context("failed to allocate loopback ephemeral port for Chromium CDP")?;
-    Ok(listener.local_addr()?.port())
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ impl EventBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             next_id: AtomicU64::new(1),
-            history: Mutex::new(VecDeque::with_capacity(MAX_RETAINED_EVENTS)),
+            history: Mutex::new(VecDeque::new()),
             tx,
         }
     }
@@ -46,6 +46,8 @@ impl EventBus {
         trace_id: Option<&str>,
         payload: Value,
     ) -> LiteEvent {
+        // Allocate and broadcast IDs in the same order as replay history.
+        let mut hist = self.history.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let ev = LiteEvent {
             id,
@@ -56,13 +58,13 @@ impl EventBus {
             timestamp: Utc::now().to_rfc3339(),
             payload,
         };
-        if let Ok(mut hist) = self.history.lock() {
-            if hist.len() >= MAX_RETAINED_EVENTS {
-                hist.pop_front();
-            }
-            hist.push_back(ev.clone());
+        if hist.len() >= MAX_RETAINED_EVENTS {
+            hist.pop_front();
         }
-        let _ = self.tx.send(ev.clone());
+        hist.push_back(ev.clone());
+        if self.tx.receiver_count() > 0 {
+            let _ = self.tx.send(ev.clone());
+        }
         ev
     }
 
@@ -159,6 +161,26 @@ impl LiteMetrics {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn concurrent_live_events_match_replay_order() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        bus.publish("test", "agent", None, None, json!({}));
+                    }
+                });
+            }
+        });
+        for (index, event) in bus.replay_since(0, "agent", false).iter().enumerate() {
+            assert_eq!(event.id, index as u64 + 1);
+            assert_eq!(rx.try_recv().unwrap().id, event.id);
+        }
+        assert_eq!(bus.total_published(), 200);
+    }
 
     #[test]
     fn replays_missed_events_with_per_agent_isolation() {

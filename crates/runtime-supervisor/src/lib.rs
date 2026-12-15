@@ -26,6 +26,7 @@ pub struct RuntimeSpec {
     pub cache_dir: PathBuf,
     pub proxy_server: Option<String>,
     pub display: String,
+    /// Zero asks Chrome to bind an available loopback port atomically.
     pub cdp_port: u16,
     pub vnc_port: Option<u16>,
     pub extension_dirs: Vec<PathBuf>,
@@ -739,7 +740,6 @@ impl ChromiumRuntimeSupervisor {
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || character == '_');
         anyhow::ensure!(valid_session_id, "invalid session id");
-        anyhow::ensure!(spec.cdp_port > 0, "cdp port must be assigned");
         let identity = &spec.browser_identity;
         anyhow::ensure!(identity.user_agent.len() <= 512, "user agent is too long");
         anyhow::ensure!(identity.timezone.len() <= 128, "timezone is too long");
@@ -1042,7 +1042,50 @@ impl ChromiumRuntimeSupervisor {
         Ok(())
     }
 
-    async fn wait_for_cdp(endpoint: &str, deadline: Duration) -> anyhow::Result<()> {
+    fn parse_active_port(text: &str) -> Option<(u16, &str)> {
+        let mut lines = text.lines();
+        let port = lines.next()?.parse::<u16>().ok()?;
+        let path = lines.next()?;
+        let id = path.strip_prefix("/devtools/browser/")?;
+        (port != 0 && id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+            .then_some((port, path))
+    }
+
+    async fn startup_endpoint(spec: &RuntimeSpec, child: &mut Child) -> anyhow::Result<String> {
+        let deadline = Duration::from_secs(15);
+        let probe = async {
+            let (port, path) = if spec.cdp_port == 0 {
+                let file = spec.profile_dir.join("DevToolsActivePort");
+                loop {
+                    match tokio::fs::read_to_string(&file).await {
+                        Ok(text) => {
+                            if let Some((port, path)) = Self::parse_active_port(&text) {
+                                break (port, Some(path.to_owned()));
+                            }
+                        }
+                        Err(e) if e.kind() == ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+            } else {
+                (spec.cdp_port, None)
+            };
+            let endpoint = format!("http://127.0.0.1:{port}");
+            Self::wait_for_cdp(&endpoint, deadline, path.as_deref()).await?;
+            Ok(endpoint)
+        };
+        tokio::select! {
+            status=child.wait()=>anyhow::bail!("Chromium exited during startup: {}",status?),
+            result=timeout(deadline,probe)=>result.context("CDP startup timed out")?,
+        }
+    }
+
+    async fn wait_for_cdp(
+        endpoint: &str,
+        deadline: Duration,
+        expected_path: Option<&str>,
+    ) -> anyhow::Result<()> {
         let client = Self::loopback_http_client()?;
         let version_endpoint = format!("{endpoint}/json/version");
         let expires_at = Instant::now() + deadline;
@@ -1067,6 +1110,13 @@ impl ChromiumRuntimeSupervisor {
                         !browser.is_empty() && websocket.starts_with("ws://"),
                         "CDP version response is missing Browser or webSocketDebuggerUrl"
                     );
+                    if let Some(path) = expected_path {
+                        anyhow::ensure!(
+                            websocket
+                                == format!("{}{path}", endpoint.replacen("http://", "ws://", 1)),
+                            "CDP browser identity mismatch"
+                        );
+                    }
                     return Ok(());
                 }
             }
@@ -1076,7 +1126,7 @@ impl ChromiumRuntimeSupervisor {
     }
 
     async fn cdp_is_ready(endpoint: &str) -> bool {
-        Self::wait_for_cdp(endpoint, Duration::from_millis(800))
+        Self::wait_for_cdp(endpoint, Duration::from_millis(800), None)
             .await
             .is_ok()
     }
@@ -1172,6 +1222,13 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
 
         tokio::fs::create_dir_all(&spec.profile_dir).await?;
         tokio::fs::create_dir_all(&spec.cache_dir).await?;
+        if spec.cdp_port == 0 {
+            match tokio::fs::remove_file(spec.profile_dir.join("DevToolsActivePort")).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let cgroup = self
             .cgroup_v2
             .as_ref()
@@ -1338,6 +1395,22 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
             *generation
         };
 
+        let cdp_endpoint = match Self::startup_endpoint(&spec, &mut child).await {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                let _ = child.start_kill();
+                let _ = timeout(Duration::from_secs(2), child.wait()).await;
+                if let Some(desktop) = desktop.as_mut() {
+                    Self::stop_child(&mut desktop.vnc, Duration::from_secs(2)).await;
+                    Self::stop_child(&mut desktop.xvfb, Duration::from_secs(2)).await;
+                }
+                if let Some(cgroup) = cgroup.as_ref() {
+                    cgroup.kill_all();
+                    cgroup.cleanup();
+                }
+                return Err(error.context("Chromium started but CDP did not become ready"));
+            }
+        };
         let handle = RuntimeHandle {
             session_id: spec.session_id.clone(),
             pid,
@@ -1352,24 +1425,10 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                     .unwrap_or_default()
             },
             browser_generation,
-            cdp_endpoint: format!("http://127.0.0.1:{}", spec.cdp_port),
+            cdp_endpoint,
             display: (!spec.display.is_empty()).then_some(spec.display.clone()),
             vnc_endpoint: spec.vnc_port.map(|port| format!("127.0.0.1:{port}")),
         };
-        if let Err(error) = Self::wait_for_cdp(&handle.cdp_endpoint, Duration::from_secs(15)).await
-        {
-            let _ = child.start_kill();
-            let _ = timeout(Duration::from_secs(2), child.wait()).await;
-            if let Some(desktop) = desktop.as_mut() {
-                Self::stop_child(&mut desktop.vnc, Duration::from_secs(2)).await;
-                Self::stop_child(&mut desktop.xvfb, Duration::from_secs(2)).await;
-            }
-            if let Some(cgroup) = cgroup.as_ref() {
-                cgroup.kill_all();
-                cgroup.cleanup();
-            }
-            return Err(error.context("Chromium started but CDP did not become ready"));
-        }
         self.runtimes.lock().await.insert(
             spec.session_id.clone(),
             RunningRuntime {
@@ -1608,6 +1667,20 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn port_discovery_rejects_partial_and_non_browser_records() {
+        let parse = super::ChromiumRuntimeSupervisor::parse_active_port;
+        assert!(parse("9222\n/devtools/browser/123").is_none());
+        assert!(parse("9222\n/devtools/page/01234567-89ab-cdef-0123-456789abcdef").is_none());
+        assert!(parse("0\n/devtools/browser/01234567-89ab-cdef-0123-456789abcdef").is_none());
+        assert_eq!(
+            parse("9222\n/devtools/browser/01234567-89ab-cdef-0123-456789abcdef")
+                .unwrap()
+                .0,
+            9222
+        );
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

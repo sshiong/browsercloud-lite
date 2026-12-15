@@ -18,3 +18,4 @@ done
 SDK_TEST=1 python3 tests/fleet.py
 python3 tests/agent.py
 python3 tests/remote.py
+python3 tests/replay.py

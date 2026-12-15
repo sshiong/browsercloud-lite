@@ -817,7 +817,7 @@ fn print_usage() {
     );
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let raw_args: Vec<String> = env::args().skip(1).collect();
     if raw_args.is_empty() || matches!(raw_args[0].as_str(), "-h" | "--help") {

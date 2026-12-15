@@ -593,7 +593,7 @@ pub struct CdpStateCollector {
     native_dialog_observations:
         Arc<RwLock<HashMap<String, dialog_monitor::NativeDialogObservation>>>,
     native_dialog_monitors: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
-    last_states: Arc<RwLock<HashMap<String, CurrentState>>>,
+    last_states: Arc<RwLock<HashMap<String, Arc<CurrentState>>>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -2614,18 +2614,34 @@ impl CdpStateCollector {
             let Message::Text(text) = message else {
                 continue;
             };
-            let mut response: serde_json::Value = serde_json::from_str(&text)?;
-            if response.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
+            // Decode the large target list directly into its final types instead
+            // of allocating and tearing down an intermediate JSON tree.
+            #[derive(Deserialize)]
+            struct Envelope {
+                id: Option<u64>,
+                error: Option<serde_json::Value>,
+                result: Option<Evaluation>,
+            }
+            #[derive(Deserialize)]
+            struct Evaluation {
+                result: Option<RemoteObject>,
+            }
+            #[derive(Deserialize)]
+            struct RemoteObject {
+                value: Option<EvaluatedPageState>,
+            }
+            let response: Envelope = serde_json::from_str(&text)?;
+            if response.id != Some(1) {
                 continue;
             }
-            if let Some(error) = response.get("error") {
+            if let Some(error) = response.error {
                 anyhow::bail!("CDP Runtime.evaluate failed: {error}");
             }
-            let value = response
-                .pointer_mut("/result/result/value")
-                .map(serde_json::Value::take)
+            let mut evaluated = response
+                .result
+                .and_then(|r| r.result)
+                .and_then(|r| r.value)
                 .ok_or_else(|| anyhow::anyhow!("CDP response has no by-value result"))?;
-            let mut evaluated: EvaluatedPageState = serde_json::from_value(value)?;
             if let Some(error) = evaluated.error.as_deref() {
                 anyhow::bail!(error.to_owned());
             }
@@ -4053,7 +4069,7 @@ impl CdpStateCollector {
         native_dialog_evidence_fresh: bool,
         force_state_version: bool,
         force_target_revision: bool,
-    ) -> anyhow::Result<CurrentState> {
+    ) -> anyhow::Result<Arc<CurrentState>> {
         let previous = self.last_states.read().await.get(session_id).cloned();
         let network_observation = self.browser_safety_observation(session_id).await;
         let network_quiet_millis =
@@ -4166,6 +4182,7 @@ impl CdpStateCollector {
             },
             regional_stability: RegionalStabilityObservation::default(),
         };
+        let state = Arc::new(state);
         self.last_states
             .write()
             .await
@@ -4181,6 +4198,7 @@ impl CdpStateCollector {
     ) -> anyhow::Result<CurrentState> {
         self.collect_bound(session_id, force_state_version, force_target_revision, None)
             .await
+            .map(Arc::unwrap_or_clone)
     }
 
     /// Return the very page used for geometry. A second /json/list can
@@ -4189,6 +4207,15 @@ impl CdpStateCollector {
         &self,
         session_id: &str,
     ) -> anyhow::Result<(CurrentState, String)> {
+        let (state, page) = self.collect_shared_for_input(session_id).await?;
+        Ok((Arc::unwrap_or_clone(state), page))
+    }
+
+    /// Reuse the immutable snapshot retained for dialog recovery in the diff ring.
+    pub async fn collect_shared_for_input(
+        &self,
+        session_id: &str,
+    ) -> anyhow::Result<(Arc<CurrentState>, String)> {
         let mut page = String::new();
         let state = self
             .collect_bound(session_id, false, false, Some(&mut page))
@@ -4202,7 +4229,7 @@ impl CdpStateCollector {
         force_state_version: bool,
         force_target_revision: bool,
         binding: Option<&mut String>,
-    ) -> anyhow::Result<CurrentState> {
+    ) -> anyhow::Result<Arc<CurrentState>> {
         let collection_lock = self.collection_lock(session_id).await?;
         let _collection_guard = collection_lock.lock().await;
         let mut tab_snapshot = self.tab_snapshot(session_id).await?;
@@ -4434,6 +4461,7 @@ impl CdpStateCollector {
             page_stability,
             regional_stability,
         };
+        let state = Arc::new(state);
         self.last_states
             .write()
             .await
@@ -4684,7 +4712,7 @@ impl CdpStateCollector {
         self.last_states
             .write()
             .await
-            .insert(session_id.to_owned(), state.clone());
+            .insert(session_id.to_owned(), Arc::new(state.clone()));
         Ok(state)
     }
 }

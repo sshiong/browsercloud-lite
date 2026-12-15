@@ -100,6 +100,10 @@ def run(host, site, token, pid):
         return API + "/" + data["session"]["sessionId"]
 
     report = {}
+    if os.uname().sysname == "Darwin":
+        report["idle_rss_kib"] = int(
+            subprocess.check_output(["ps", "-p", str(pid), "-o", "rss="])
+        )
 
     def benchmark(mode):
         path = create()
@@ -165,6 +169,9 @@ def run(host, site, token, pid):
             report[mode]["server_cpu_ms_per_turn"] = round(
                 (cpu_ms() - cpu_start) / N, 2
             )
+            report[mode]["server_rss_kib"] = int(
+                subprocess.check_output(["ps", "-p", str(pid), "-o", "rss="])
+            )
         call(path + "/close", {"hibernate": False})
 
     if not os.getenv("SDK_ONLY"):
@@ -172,6 +179,10 @@ def run(host, site, token, pid):
     if not os.getenv("BASELINE"):
         if not os.getenv("SDK_ONLY"):
             benchmark("turn")
+        if os.getenv("PERF_ONLY"):
+            print(json.dumps(report), flush=True)
+            conn.close()
+            return
         env = {k: v for k, v in os.environ.items() if not k.startswith("LITE_")}
         env.update(
             BROWSER_URL="http://" + host, LITE_BOOTSTRAP_TOKEN=token, TEST_PAGE=origin

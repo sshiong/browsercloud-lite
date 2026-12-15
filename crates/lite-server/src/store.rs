@@ -115,7 +115,51 @@ pub struct LiteStore {
     conn: Mutex<Connection>,
 }
 
+pub(crate) enum Reservation {
+    New(i64),
+    Existing(i64, String, Option<String>),
+}
+
 impl LiteStore {
+    pub(crate) fn reserve_action(&self, scope: &str, request: &str) -> Result<Reservation> {
+        let mut db = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM action_receipts WHERE expires <= unixepoch()",
+            [],
+        )?;
+        if let Some(row) = tx
+            .query_row(
+                "SELECT id,request,reply FROM action_receipts WHERE scope=?1",
+                [scope],
+                |r| Ok(Reservation::Existing(r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        {
+            tx.commit()?;
+            return Ok(row);
+        }
+        let count: i64 = tx.query_row("SELECT count(*) FROM action_receipts", [], |r| r.get(0))?;
+        anyhow::ensure!(count < 32768, "IDEMPOTENCY_QUOTA");
+        tx.execute(
+            "INSERT INTO action_receipts(scope,request,expires) VALUES(?1,?2,unixepoch()+86400)",
+            params![scope, request],
+        )?;
+        let row = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE action_receipts SET reply=NULL WHERE reply IS NOT NULL AND id<=?1",
+            [row - 256],
+        )?;
+        tx.commit()?;
+        Ok(Reservation::New(row))
+    }
+
+    pub(crate) fn save_action_reply(&self, row: i64, reply: &str) -> Result<()> {
+        let db = self.conn.lock().expect("sqlite mutex poisoned");
+        db.execute("UPDATE action_receipts SET reply=?1 WHERE id=?2 AND id>(SELECT max(id)-256 FROM action_receipts)",params![reply,row])?;
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -134,6 +178,15 @@ impl LiteStore {
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.execute_batch(
             r#"
+            CREATE TABLE IF NOT EXISTS action_receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL UNIQUE,
+                request TEXT NOT NULL,
+                reply TEXT,
+                expires INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS action_expiry ON action_receipts(expires);
+            CREATE INDEX IF NOT EXISTS action_cached ON action_receipts(id) WHERE reply IS NOT NULL;
             CREATE TABLE IF NOT EXISTS agent_tokens (
                 token_id TEXT PRIMARY KEY,
                 agent_id TEXT NOT NULL,
@@ -1301,6 +1354,32 @@ impl LiteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_preserves_reservation_until_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LiteStore::open(&dir.path().join("test.db")).unwrap();
+        let Reservation::New(row) = db.reserve_action("original", "digest").unwrap() else {
+            panic!()
+        };
+        db.save_action_reply(row, "reply").unwrap();
+        for i in 0..256 {
+            db.reserve_action(&i.to_string(), "x").unwrap();
+        }
+        db.save_action_reply(row, "late").unwrap();
+        assert!(matches!(
+            db.reserve_action("original", "different").unwrap(),
+            Reservation::Existing(_, _, None)
+        ));
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE action_receipts SET expires=0 WHERE id=?1", [row])
+            .unwrap();
+        assert!(
+            matches!(db.reserve_action("original","new").unwrap(),Reservation::New(n) if n>row)
+        );
+    }
 
     #[test]
     fn enforces_token_auth_rotation_revocation_and_agent_isolation() {

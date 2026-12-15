@@ -1,0 +1,249 @@
+{
+  "platform": "macOS arm64, real headless Chrome, release, server process only",
+  "baseline_commit": "9eb9daf07d3e96faacccab0642e07a5df6dbe300",
+  "order": [
+    "old",
+    "new",
+    "old",
+    "new",
+    "old",
+    "new"
+  ],
+  "samples_per_workload_per_trial": 20,
+  "aggregation": "median across three trials of each metric, including trial P95",
+  "old": {
+    "binary_bytes": {
+      "bench": 3126432,
+      "ctl": 2973840,
+      "lite": 10663744,
+      "mcp-bridge": 3221264
+    },
+    "sum_bytes": 19985280,
+    "server_sha256": "01b2c279f126dfab10d10bbaf2b3b39f425bc3ad41b7e3164b33dd00a0e53a51",
+    "medians": {
+      "idle_rss_kib": 10896,
+      "turn": {
+        "p50_ms": 101.42,
+        "p95_ms": 116.26,
+        "server_cpu_ms_per_turn": 13.5,
+        "server_rss_kib": 17664
+      },
+      "tree_batch": {
+        "p50_ms": 116.84,
+        "p95_ms": 129.93,
+        "server_cpu_ms_per_turn": 18.5,
+        "server_rss_kib": 17088
+      }
+    },
+    "trials": [
+      {
+        "idle_rss_kib": 10864,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 113.96,
+          "p95_ms": 133.29,
+          "response_bytes_median": 45673.5,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 17.5,
+          "server_rss_kib": 17120
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 101.42,
+          "p95_ms": 113.69,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 13.5,
+          "server_rss_kib": 17520
+        }
+      },
+      {
+        "idle_rss_kib": 11008,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 118.29,
+          "p95_ms": 129.93,
+          "response_bytes_median": 45673.5,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 18.5,
+          "server_rss_kib": 17088
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 99.65,
+          "p95_ms": 116.26,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 13.0,
+          "server_rss_kib": 17664
+        }
+      },
+      {
+        "idle_rss_kib": 10896,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 116.84,
+          "p95_ms": 119.69,
+          "response_bytes_median": 45673.5,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 18.5,
+          "server_rss_kib": 17024
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 102.28,
+          "p95_ms": 118.04,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 14.0,
+          "server_rss_kib": 17808
+        }
+      }
+    ]
+  },
+  "new": {
+    "binary_bytes": {
+      "bench": 2343424,
+      "ctl": 2146672,
+      "lite": 8004112,
+      "mcp-bridge": 2359664
+    },
+    "sum_bytes": 14853872,
+    "server_sha256": "50a9083e36b837928a70c84a1cd799aa85c63b2030b6891f59a4e50b91e93959",
+    "medians": {
+      "idle_rss_kib": 10528,
+      "turn": {
+        "p50_ms": 99.86,
+        "p95_ms": 106.03,
+        "server_cpu_ms_per_turn": 12.0,
+        "server_rss_kib": 16432
+      },
+      "tree_batch": {
+        "p50_ms": 116.99,
+        "p95_ms": 141.97,
+        "server_cpu_ms_per_turn": 17.0,
+        "server_rss_kib": 15920
+      }
+    },
+    "trials": [
+      {
+        "idle_rss_kib": 10528,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 117.01,
+          "p95_ms": 141.97,
+          "response_bytes_median": 45674.0,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 17.0,
+          "server_rss_kib": 16752
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 99.63,
+          "p95_ms": 122.59,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 12.0,
+          "server_rss_kib": 17216
+        }
+      },
+      {
+        "idle_rss_kib": 10528,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 116.99,
+          "p95_ms": 121.85,
+          "response_bytes_median": 45674.0,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 17.5,
+          "server_rss_kib": 15920
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 101.16,
+          "p95_ms": 106.03,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 12.0,
+          "server_rss_kib": 16432
+        }
+      },
+      {
+        "idle_rss_kib": 10528,
+        "tree_batch": {
+          "samples": 20,
+          "initial_response_bytes": 45529,
+          "p50_ms": 116.73,
+          "p95_ms": 144.96,
+          "response_bytes_median": 45674.0,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 17.0,
+          "server_rss_kib": 15792
+        },
+        "turn": {
+          "samples": 20,
+          "initial_response_bytes": 2319,
+          "p50_ms": 99.86,
+          "p95_ms": 104.55,
+          "response_bytes_median": 194.0,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 12.5,
+          "server_rss_kib": 16432
+        }
+      }
+    ]
+  },
+  "final_acceptance": {
+    "rust_tests": 135,
+    "stages": [
+      "screen",
+      "motion",
+      "files",
+      "warm",
+      "diff",
+      "batch",
+      "profile",
+      "grants",
+      "idle",
+      "proxy"
+    ],
+    "proxy_repeat_seconds": [
+      5.81,
+      5.5,
+      5.42,
+      5.43
+    ],
+    "idempotency": {
+      "clicks": 3,
+      "concurrent": true,
+      "partial": true,
+      "conflict": true,
+      "restart": true,
+      "missing_reply": true
+    },
+    "remote_click_ms": {
+      "median": 25.92,
+      "maximum": 43.69
+    },
+    "dual_node": {
+      "nodes": [
+        "B",
+        "C"
+      ],
+      "barrier": true,
+      "elapsed_ms": 875
+    },
+    "migration_ms": 1017,
+    "login": "confirmed_by_fixture"
+  }
+}

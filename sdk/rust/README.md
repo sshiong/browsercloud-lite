@@ -46,6 +46,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Ok(reply)` 表示收到结果，还需检查 `reply.succeeded`。失败返回 `failed.index`、`failed.code`、`completed` 和重新观察的页面。不要整批重放。遇到 INPUT_ACK_UNKNOWN、ACTION_TIMEOUT 或传输中断时，操作可能已经生效，先复查页面和业务结果。
 - `session.hibernate()` 保留可唤醒会话，`session.close()` 关闭，`session.migrate("C")` 使用既有加密迁移接口，成功后更新会话 ID。检查返回的 domains_at_risk 并在目标站点复验登录。节点故障不自动重放动作。
 
+## 需要重试保护的提交
+
+首次执行用 `session.run_once("task-42-submit-1", &steps).await?`。SDK 调用专用 `POST /api/v1/lite/sessions/{id}/turn-once`，要求升级执行节点和 A，不会回退到无保护接口或自动重试。每次新的逻辑操作生成一个唯一键。重试要使用同一会话、令牌和完全相同的步骤与键。普通 `run` 与 `turn` 继续使用增量视图。
+
+`run_once` 不发送变化中的游标，返回独立的完整简视图。回放可能是旧状态，继续操作前使用 `observe` 刷新。收到 IDEMPOTENCY_RESULT_UNKNOWN 时检查业务结果，尤其不要自动重新提交。保护窗口、容量和错误见[防止重复执行](../../README.md#防止重复执行)。
+
 ## REST 与 MCP
 
 单机和 A 都提供 `POST /api/v1/lite/sessions/{id}/turn`。MCP 调用 `browser_turn` 并在同一参数对象增加 session_id。以下示例同时执行点击和等待。

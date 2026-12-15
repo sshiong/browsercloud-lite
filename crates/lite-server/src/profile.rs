@@ -334,7 +334,10 @@ fn collect_filtered_files(
             continue;
         }
         // Skip Chromium singleton lock sockets/files.
-        if name_str.starts_with("Singleton") || name_str.ends_with(".lock") {
+        if (rel_prefix.as_os_str().is_empty() && name_str == "DevToolsActivePort")
+            || name_str.starts_with("Singleton")
+            || name_str.ends_with(".lock")
+        {
             continue;
         }
         let disk_path = entry.path();

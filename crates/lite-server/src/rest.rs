@@ -1,6 +1,7 @@
 //! REST API, SSE events, Prometheus metrics, and authenticated CDP WebSocket proxy for L0 Lite.
 
 use crate::backpressure::BackpressureState;
+use crate::runtime::replay::Keyed;
 use crate::runtime::{
     ActBatchParams, ActionStepParams, CloseSessionParams, CreateCredentialParams,
     CreateProfileParams, CreateSessionParams, IntranetAuthMode, LiteRuntime, ObserveParams,
@@ -72,6 +73,10 @@ pub fn build_router(runtime: Arc<LiteRuntime>) -> Router {
             post(rest_observe),
         )
         .route("/api/v1/lite/sessions/:session_id/turn", post(rest_turn))
+        .route(
+            "/api/v1/lite/sessions/:session_id/turn-once",
+            post(rest_turn_once),
+        )
         .route("/api/v1/lite/sessions/:session_id/act", post(rest_act))
         .route(
             "/api/v1/lite/sessions/:session_id/act-batch",
@@ -285,7 +290,13 @@ pub(crate) fn map_runtime_error(error: anyhow::Error) -> (StatusCode, Json<Value
         || msg.contains("ADMIN_SCOPE_REQUIRED")
     {
         StatusCode::FORBIDDEN
-    } else if msg.contains("ALREADY_IN_USE") || msg.contains("CONTROL_BUSY") {
+    } else if msg.contains("ALREADY_IN_USE")
+        || msg.contains("CONTROL_BUSY")
+        || matches!(
+            msg.as_str(),
+            "IDEMPOTENCY_CONFLICT" | "IDEMPOTENCY_RESULT_UNKNOWN"
+        )
+    {
         StatusCode::CONFLICT
     } else if msg.contains("NOT_FOUND") {
         StatusCode::NOT_FOUND
@@ -396,29 +407,56 @@ async fn rest_act(
     State(rt): State<Arc<LiteRuntime>>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
-    Json(params): Json<ActionStepParams>,
+    Json(params): Json<Keyed<ActionStepParams>>,
 ) -> Response {
     let caller = match authorize(&rt, &headers, "sessions") {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    match rt.act(&caller, &session_id, params).await {
+    match params
+        .run(&rt, &caller, &session_id, "act", |p| {
+            rt.act(&caller, &session_id, p)
+        })
+        .await
+    {
         Ok(val) => Json(val).into_response(),
         Err(err) => map_runtime_error(err).into_response(),
     }
+}
+
+// Dedicated SDK path: older nodes must reject rather than silently ignore a key.
+async fn rest_turn_once(
+    state: State<Arc<LiteRuntime>>,
+    headers: HeaderMap,
+    path: Path<String>,
+    params: Json<Keyed<crate::runtime::turn::Turn>>,
+) -> Response {
+    if params.idempotency_key.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"IDEMPOTENCY_KEY_REQUIRED"})),
+        )
+            .into_response();
+    }
+    rest_turn(state, headers, path, params).await
 }
 
 async fn rest_turn(
     State(rt): State<Arc<LiteRuntime>>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
-    Json(params): Json<crate::runtime::turn::Turn>,
+    Json(params): Json<Keyed<crate::runtime::turn::Turn>>,
 ) -> Response {
     let caller = match authorize(&rt, &headers, "sessions") {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    match rt.turn(&caller, &session_id, params).await {
+    match params
+        .run(&rt, &caller, &session_id, "turn", |p| {
+            rt.turn(&caller, &session_id, p)
+        })
+        .await
+    {
         Ok(val) => Json(val).into_response(),
         Err(err) => map_runtime_error(err).into_response(),
     }
@@ -428,13 +466,18 @@ async fn rest_act_batch(
     State(rt): State<Arc<LiteRuntime>>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
-    Json(params): Json<ActBatchParams>,
+    Json(params): Json<Keyed<ActBatchParams>>,
 ) -> Response {
     let caller = match authorize(&rt, &headers, "sessions") {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    match rt.act_batch(&caller, &session_id, params).await {
+    match params
+        .run(&rt, &caller, &session_id, "act_batch", |p| {
+            rt.act_batch(&caller, &session_id, p)
+        })
+        .await
+    {
         Ok(val) => Json(val).into_response(),
         Err(err) => map_runtime_error(err).into_response(),
     }
@@ -1019,6 +1062,8 @@ async fn rest_events_sse(
         .or(query.last_event_id)
         .unwrap_or(0);
     let is_admin = caller.has_scope("admin");
+    // Subscribe first. high_water drops the overlap with retained history.
+    let mut rx = rt.events.subscribe();
     let replayed = rt.events.replay_since(last_id, &caller.agent_id, is_admin);
 
     if query.once {
@@ -1041,7 +1086,6 @@ async fn rest_events_sse(
             .into_response();
     }
 
-    let mut rx = rt.events.subscribe();
     let owner_id = caller.agent_id.clone();
     let (tx, mut out_rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(64);
     tokio::spawn(async move {
@@ -1058,7 +1102,11 @@ async fn rest_events_sse(
             }
         }
         loop {
-            match rx.recv().await {
+            let next = tokio::select! {
+                _=tx.closed()=>return,
+                msg=rx.recv()=>msg,
+            };
+            match next {
                 Ok(ev) => {
                     if ev.id <= high_water {
                         continue;

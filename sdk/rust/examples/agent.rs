@@ -54,12 +54,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .value
         .as_deref();
     assert_eq!(value, Some("new"));
-    let result = s
-        .run(&[
-            Step::click(Target::named("button", "Submit")),
-            Step::wait_title("done-new-1", 1500),
-        ])
-        .await?;
+    let submit = [
+        Step::click(Target::named("button", "Submit")),
+        Step::wait_title("done-new-1", 1500),
+    ];
+    let result = s.run_once("submit-1", &submit).await?;
+    let duplicate = s.run_once("submit-1", &submit).await?;
+    assert_eq!(result.view.cursor, duplicate.view.cursor);
+    assert_eq!(duplicate.view.title, "done-new-1");
     assert!(result.succeeded && result.completed == 2);
     let filtered = s
         .turn(

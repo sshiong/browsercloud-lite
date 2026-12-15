@@ -34,8 +34,20 @@ fn run_healthcheck(port: u16) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Large hosts can have many more cores than active browser sessions.
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        builder.worker_threads(
+            std::thread::available_parallelism()
+                .map_or(2, usize::from)
+                .min(4),
+        );
+    }
+    builder.enable_all().build()?.block_on(serve())
+}
+
+async fn serve() -> Result<()> {
     if let Some(path) = std::env::var_os("LITE_FLEET_CONFIG") {
         return lite_server::fleet::serve(path.into(), shutdown_signal()).await;
     }

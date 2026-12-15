@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use state_collector::{InteractiveTarget, StateQuality};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Locator {
     pub role: String,
@@ -38,7 +38,7 @@ impl Locator {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Turn {
     #[serde(default)]
     steps: Vec<ActionStepParams>,

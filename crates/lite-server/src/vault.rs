@@ -58,6 +58,20 @@ impl CredentialVault {
             !plaintext.is_empty() && plaintext.len() <= 4096,
             "CREDENTIAL_VALUE_INVALID"
         );
+        self.seal(owner_agent_id, credential_id, allowed_domain, plaintext)
+    }
+
+    pub(crate) fn seal_response(&self, scope: &str, row: i64, data: &str) -> Result<String> {
+        self.seal("action-v1", scope, &row.to_string(), data)
+    }
+
+    fn seal(
+        &self,
+        owner_agent_id: &str,
+        credential_id: &str,
+        allowed_domain: &str,
+        plaintext: &str,
+    ) -> Result<String> {
         let mut nonce_bytes = [0u8; NONCE_LEN];
         self.rng
             .fill(&mut nonce_bytes)

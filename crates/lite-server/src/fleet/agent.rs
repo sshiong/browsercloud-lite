@@ -307,6 +307,7 @@ impl Fleet {
                 | "act"
                 | "act-batch"
                 | "turn"
+                | "turn-once"
                 | "wait"
                 | "observe"
                 | "screenshot"
@@ -318,7 +319,7 @@ impl Fleet {
         }
         let seconds = match op {
             "wait" => 3610,
-            "act-batch" | "turn" => 200,
+            "act-batch" | "turn" | "turn-once" => 200,
             "profile" => 180,
             _ => 50,
         };

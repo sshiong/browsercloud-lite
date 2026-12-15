@@ -24,6 +24,10 @@ POST /files 仅允许运行会话的创建 Token 或管理员。上传用 {"op":
 
 {"op":"list"} 返回 downloads 的 ID 到字节数映射。{"op":"read","id":"下载 ID"} 一次性领取 bytesBase64，响应丢失需重新下载。忽略网页文件名，按 CDP GUID 存放。运行期最多 4 个在途或未领取下载，各 8 MiB，按进度事件取消超额项，瞬时写入可超限，硬限制需要文件系统配额。正常停止或休眠清理临时文件，服务遭强杀后需清理残留 transfer-* 目录。文件功能面向 macOS/Linux。
 
+## 进程资源
+
+release 使用全程序 LTO，构建耗时和构建内存可能增加。服务默认使用至多 4 个 Tokio 工作线程，大并发机器可用 `TOKIO_WORKER_THREADS` 指定正整数。此设置不限制 Chromium 进程或阻塞任务线程。ctl 和 MCP stdio 桥使用单线程异步运行时。实测见[本机验收](docs/acceptance.md)。
+
 ## 预热
 
 LITE_WARM_POOL_SIZE 默认为 0，上限 4，受 LITE_MAX_SESSIONS 和机器压力限制。/healthz 的 warmPoolReady 表示可领取数量。仅空白且没有自定义代理的 Profile 消费预热实例，使用后不回池。保留已有 Profile 和代理的请求冷启动。预热不建立外部网站登录。
@@ -31,6 +35,21 @@ LITE_WARM_POOL_SIZE 默认为 0，上限 4，受 LITE_MAX_SESSIONS 和机器压�
 ## 增量观察
 
 POST /observe 或 MCP browser_observe 使用 mode=diff，优先传上次完整 stateCursor 到 since_cursor，兼容 since_state_version。保留最近 8 个不同版本。fullRequired 为真时用 summary 整体替换并记录新游标，否则按 removed_target_refs 删除、upserted_targets 更新。动作使用 element_id，跨文档重新观察。
+
+## 防止重复执行
+
+REST 的 `/act`、`/act-batch`、`/turn` 以及对应的 MCP 工具接受顶层 `idempotency_key`。例如 `{"idempotency_key":"order-42-submit-1","action":"click","target":"元素 ID"}`。可能产生副作用的操作要在首次发送时带键。查询和普通观察无需带键。
+
+同节点、同令牌 ID、同会话内，一个键绑定同一操作和相同的已解析参数，包括游标。键长 1–128，只用 ASCII 字母、数字、下划线、连字符、点或冒号，不含凭证。SDK 提供 [run_once](sdk/rust/README.md)。部署时先升级所有执行节点和 A，旧服务可能忽略普通接口中的新字段。专用 `/turn-once` 强制要求键，在旧服务上会被拒绝。
+
+| 结果 | 调用方处理 |
+| --- | --- |
+| 收到原始回执 | 检查每步结果。部分失败也会回放。返回的是当时的视图，必要时重新观察 |
+| 409 IDEMPOTENCY_CONFLICT | 同键改了操作或参数，检查任务记录 |
+| 409 IDEMPOTENCY_RESULT_UNKNOWN | 可能正在执行、回执不可用或调用中断。先查页面和业务结果，勿换键重做 |
+| 429 IDEMPOTENCY_QUOTA | 节点保留区已满，拒绝新键，已占用的键仍可查询 |
+
+节点在执行前通过 SQLite 事务占位，24 小时后过期，下次带键请求清理。节点最多保留 32768 个占位。最近 256 个占位可保存各不超过 16 KiB 的 JSON 回执，超出后仍阻止重复执行。请求摘要和回执用凭证库 AES-256-GCM 密封。没收到正常结果时只保留占位。不带键时跳过占位和回执写入。保护范围不跨迁移后的新会话、不同令牌 ID、数据库丢失或过期窗口，无法承诺外部网站事务恰好执行一次。
 
 ## 批处理
 
