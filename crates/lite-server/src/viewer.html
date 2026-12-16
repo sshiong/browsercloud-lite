@@ -23,12 +23,20 @@ input{min-width:0;flex:1;background:#10151b;border:1px solid #3d4955}
 #sessions button[aria-current=true]{background:#233b38;color:var(--mint)}
 small{display:block;font-size:12px;color:#9cabb9;margin-top:5px}
 nav,form{padding:8px 12px;background:#1c242e}
-nav{padding-bottom:0}
-#tabs{display:flex;overflow:auto;scrollbar-width:thin;gap:4px}
-.row{flex:0 0 auto;gap:0;border-radius:8px;background:#28323d}
-.row.active{background:#3e5162}
-.row button{background:transparent;max-width:175px;overflow:hidden;text-overflow:ellipsis}
-.row button+button{padding-inline:10px}
+nav{padding:6px 10px 0;background:#10151b;gap:5px}
+#tabs{display:flex;min-width:0;overflow-x:auto;scrollbar-width:thin;gap:3px}
+.row{flex:0 1 208px;min-width:112px;gap:0;padding:0 7px 0 0;border-radius:10px 10px 0 0;color:#b4c1ce}
+.row:hover{background:#252f3a;color:#fff}
+.row.active{background:#1c242e;color:#fff}
+.row button:first-child{flex:1;min-width:0;text-align:left;background:transparent;overflow:hidden;text-overflow:ellipsis;padding:10px 8px 10px 13px;opacity:1}
+#add,.close-tab{display:grid;place-items:center;flex:none;padding:0;border-radius:50%;background:transparent;line-height:1}
+#add{width:30px;height:30px;font-size:20px;margin-bottom:3px}
+.close-tab{width:23px;height:23px;font-size:18px}
+#add:hover:enabled,.close-tab:hover:enabled{background:#43505e}
+.row .close-tab:disabled{visibility:hidden}
+@media (hover:hover) and (pointer:fine){
+  .row:not(:hover) .close-tab:not(:focus-visible){opacity:0;pointer-events:none}
+}
 #toggle:not(:disabled),#login button{background:var(--mint);color:#112c27;font-weight:600}
 #toggle.held:not(:disabled){background:#ffce87}
 main{display:grid;place-items:center;flex:1;min-height:0;background:#080c10;position:relative}
@@ -48,7 +56,7 @@ dialog::backdrop{background:#0b1016f5}
 <button id="logout">断开</button>
 </aside>
 <section>
-<nav><div id="tabs"></div><button id="add" title="在当前会话新建标签页" aria-label="新建标签页" disabled>＋</button></nav>
+<nav aria-label="浏览器标签页"><div id="tabs"></div><button id="add" title="在当前会话新建标签页" aria-label="新建标签页" disabled>＋</button></nav>
 <form id="bar">
 <button type="button" data-step="-1" title="后退" disabled>←</button>
 <button type="button" data-step="1" title="前进" disabled>→</button>
@@ -85,21 +93,32 @@ function render(){
   for(const btn of document.querySelectorAll('[data-step]'))btn.disabled=!enabled
   $('status').textContent=!sid?'未选择浏览器':!ready?'正在连接…':held?'本窗口操控中':occupied?'其他窗口操控中':'仅观看 · 点击接管后操作'
   const strip=$('tabs')
-  strip.replaceChildren()
+  const existing=new Map(Array.from(strip.children,row=>[row.dataset.id,row]))
   for(const t of tabs){
-    const row=document.createElement('div'), tab=document.createElement('button'), close=document.createElement('button')
+    let row=existing.get(t.tab_id)
+    if(!row){
+      row=document.createElement('div')
+      row.dataset.id=t.tab_id
+      const tab=document.createElement('button'), close=document.createElement('button')
+      tab.onclick=()=>{if(selected!==t.tab_id)action('switch_tab',{tab_id:t.tab_id})}
+      close.className='close-tab'
+      close.textContent='×'
+      close.title='关闭标签页'
+      close.onclick=()=>action('close_tab',{tab_id:t.tab_id})
+      row.append(tab,close)
+      strip.append(row)
+    }
+    existing.delete(t.tab_id)
+    const [tab,close]=row.children
     row.className='row'+(t.active?' active':'')
     tab.textContent=t.url==='about:blank'?'新标签页':t.title||t.url
     tab.title=t.url
     tab.disabled=!enabled
-    tab.onclick=()=>{if(!t.active)action('switch_tab',{tab_id:t.tab_id})}
-    close.textContent='×'
-    close.title='关闭标签页'
+    tab.setAttribute('aria-current',t.active)
+    close.setAttribute('aria-label','关闭标签页 '+tab.textContent)
     close.disabled=!enabled||tabs.length<2
-    close.onclick=()=>action('close_tab',{tab_id:t.tab_id})
-    row.append(tab,close)
-    strip.append(row)
   }
+  for(const row of existing.values())row.remove()
 }
 function list(){
   $('sessions').replaceChildren(...sessions.map(s=>{

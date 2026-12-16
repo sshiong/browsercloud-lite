@@ -45,7 +45,7 @@ tests/remote.py 用真实 Chromium 执行点击、等待、点击序列。在第
 Rust 二进制内置 `GET /viewer`。单机填写管理员令牌，多节点填写 A 的访问令牌。静态页面本身无会话数据，列表、创建、画面和命令都要鉴权。只使用受信的 HTTPS 或本机回环安全隧道，同源访问，单机须符合 LITE_ALLOWED_HOSTS 和 LITE_ALLOWED_ORIGINS。浏览器 WebSocket 握手用 lite-v1 和第二个子协议携带 Base64URL 无填充的令牌。服务只回显 lite-v1。编码不提供加密，代理不得记录 Authorization 或 Sec-WebSocket-Protocol。页面不把令牌写入 URL 或浏览器存储。原生客户端继续使用 Bearer。
 
 - 左侧新建浏览器为新会话和独立 Profile。A 使用 interactive=true。每个窗口只订阅当前会话。切换时断开旧流并释放人工控制，新会话默认观看。多个窗口分别接管不同会话可并行操作。后台会话仍受空闲回收影响。断开不会删除会话。
-- 顶部加号在当前 Chromium 打开 about:blank，沿用当前会话、Profile 和出口。同源页面按 Chromium 规则共享 Cookie 和 localStorage。关闭最后一个标签会被拒绝。LITE_TAB_LIMIT 默认 8，限制主动开标签。页面脚本弹窗仍由浏览器和现有资源策略处理。
+- 顶部加号在当前 Chromium 打开 about:blank，沿用当前会话、Profile 和出口。同源页面按 Chromium 规则共享 Cookie 和 localStorage。接管后悬停在标签上即可显示关闭键，键盘聚焦关闭键时也会显示。触屏直接显示关闭键。仅剩一个标签时隐藏关闭键，服务端拒绝关闭最后一个标签。LITE_TAB_LIMIT 默认 8，限制主动开标签。页面脚本弹窗仍由浏览器和现有资源策略处理。
 - Agent 可调用 POST /observe 或 MCP browser_observe，传 mode=tabs，仅返回 sessionId、tabs、activeTabId 和 tabLimit。每个标签含 tab_id、title、url 和 active。标签 ID 只在当前运行中的会话内使用。标题和 URL 可能敏感。使用 /act 或 browser_act 的 open_tab + tab_url、switch_tab + tab_id、close_tab + tab_id。跨标签后重新观察，不要沿用原页面元素 ID。
 - 观看端在 /screen 建连后发送 tabs 订阅。服务在标签命令完成和控制权变化时通知，也会在 5 秒心跳检查网页自行产生的变化。发出 tabs 后，接管、输入和修改标签必须带 expected_tab，值取最新 activeTabId。release 无需此字段。页面变化时 STALE_TAB 拒绝旧操作。修改标签须先取得控制权。switched=true 时清掉旧图，等待后续新帧再允许点击。跨标签时连接和控制权保留。history 的 delta 为 -1、1、0 时分别后退、前进和刷新当前页。
 
