@@ -231,7 +231,14 @@ impl LiteRuntime {
         self.ensure_running(&record).await?;
         let started = Instant::now();
         let state = self
-            .timed_step(caller, session_id, &step, Duration::from_secs(30), None)
+            .timed_step(
+                caller,
+                session_id,
+                &step,
+                Duration::from_secs(30),
+                None,
+                None,
+            )
             .await?;
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
@@ -300,6 +307,9 @@ impl LiteRuntime {
             Duration::from_millis(params.max_duration_ms.unwrap_or(60_000).min(180_000));
         let batch_start = Instant::now();
 
+        // One subscription per batch. A quick takeover + release must still
+        // invalidate the remaining steps, even if the mutex is now available.
+        let mut handoff = self.handoff_watch(session_id).await?;
         let mut outcomes = Vec::with_capacity(params.steps.len());
         let mut latest_state: Option<Arc<CurrentState>> = None;
         let mut all_succeeded = true;
@@ -329,6 +339,7 @@ impl LiteRuntime {
                     step,
                     max_duration.saturating_sub(batch_start.elapsed()),
                     latest_state.clone(),
+                    Some(&mut handoff),
                 )
                 .await
             {
@@ -368,7 +379,7 @@ impl LiteRuntime {
                         || timed_out
                         || matches!(
                             error.to_string().as_str(),
-                            "CONTROL_BUSY" | "INPUT_ACK_UNKNOWN"
+                            "CONTROL_BUSY" | "CONTROL_CHANGED" | "INPUT_ACK_UNKNOWN"
                         )
                     {
                         break;
@@ -640,14 +651,28 @@ impl LiteRuntime {
         step: &ActionStepParams,
         budget: Duration,
         initial: Option<Arc<CurrentState>>,
+        handoff: Option<&mut tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Arc<CurrentState>> {
+        if let Some(rx) = &handoff {
+            ensure!(!rx.has_changed().unwrap_or(true), "CONTROL_CHANGED");
+            ensure!(!*rx.borrow(), "CONTROL_BUSY");
+        }
         if step.action.eq_ignore_ascii_case("wait") {
             let params = step
                 .wait
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("WAIT_PARAMS_REQUIRED"))?;
             return timeout(budget, async {
-                let (ready, state) = self.wait_state(session_id, &params, initial).await?;
+                let wait = self.wait_state(session_id, &params, initial);
+                let (ready, state) = if let Some(rx) = handoff {
+                    tokio::select! {
+                        biased;
+                        _ = rx.changed() => bail!("CONTROL_CHANGED"),
+                        result = wait => result?,
+                    }
+                } else {
+                    wait.await?
+                };
                 ensure!(ready, "WAIT_TIMEOUT");
                 Ok(state)
             })
@@ -655,6 +680,9 @@ impl LiteRuntime {
             .map_err(|_| anyhow::anyhow!("WAIT_TIMEOUT"))?;
         }
         let _permit = self.agent_permit(session_id).await?;
+        if let Some(rx) = handoff {
+            ensure!(!rx.has_changed().unwrap_or(true), "CONTROL_CHANGED");
+        }
         match timeout(budget, self.execute_single_step(caller, session_id, step)).await {
             Ok(Ok(state)) => Ok(state),
             result => {

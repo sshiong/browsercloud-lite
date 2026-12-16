@@ -29,3 +29,13 @@
 ## 复验
 
 构建 release 后执行 `python3 tests/remote.py`。用 `REMOTE_JSON=1` 测兼容格式，用 `REMOTE_BASE=/绝对路径/旧版二进制` 测旧版。每轮使用临时 A 和 B、独立 Chromium、动态测试页。连续点击 20 次，每次收到预期变色帧和回执后才发送下一次，最后校验标题计数。画面计时截至匹配帧接收，解码仅用于判定颜色。Agent 路径另测同目标、零移动时长的 10 次 REST 点击。新版还检查双观看者、接管交换、拖动保护和重复序号。暂停读取一秒仅模拟短暂停顿，未覆盖长时间公网拥塞。
+
+## 接管时如何处理未完成的指令
+
+观看端连接、重连和输入地址都不应自行发送 takeover。只有点击控制按钮才发送 takeover 或 release，按钮状态以服务回执为准。独立 WebSocket 的 control 只表示本连接持有控制权。
+
+- 已经拿到输入锁的单步先结束。接管成功时，同会话的 turn、turn-once、act-batch 中尚在等待的步骤或接下来的步骤会以 CONTROL_CHANGED 或 CONTROL_BUSY 停止，即使 stop_on_error=false 也不再发送后续输入。独立 observe 和只读 wait 仍然可用。
+- 调用方保留原任务目标和完成记录。turn 的 completed 表示已完成的前缀，failed.index 从 0 开始。不要重放已经执行的动作。使用原幂等键查询的是原结果，不能把它当成交还后的页面。
+- Rust SDK 提供 reply.interrupted_by_control() 和 session.observe_after_handoff().await。交还后用后者丢弃旧元素缓存，获取完整最新视图，再按当前页面判断剩余任务是否还需要执行。对不确定的提交先核对业务结果。新的操作使用新的幂等键。服务不自动重放请求，不代替调用方保存业务目标。
+
+tests/remote.py 用真实 Chromium 执行点击、等待、点击序列。在第一步后接管并由真人满足等待条件，交还后以同一个键查询原结果，再重新观察。应只有两次点击，旧批次的最后一步不会执行。

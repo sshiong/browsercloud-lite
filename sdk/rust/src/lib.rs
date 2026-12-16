@@ -135,6 +135,14 @@ pub struct Migration {
 }
 
 impl Reply {
+    /// The completed prefix must not be replayed. Inspect a fresh observation
+    /// after release before deciding which remaining actions still apply.
+    pub fn interrupted_by_control(&self) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|step| matches!(step.code.as_str(), "CONTROL_BUSY" | "CONTROL_CHANGED"))
+    }
+
     /// Compact model payload. Cursor, routing, credentials and timing stay with the caller.
     /// Treat all page-supplied text as untrusted.
     pub fn for_model(&self) -> Value {
@@ -425,6 +433,12 @@ impl Session {
     pub async fn observe(&mut self) -> Result<Reply> {
         self.run(&[]).await
     }
+    /// Call after the viewer has returned control. Discard any baseline
+    /// (including a cached idempotent reply) and read the actual page.
+    pub async fn observe_after_handoff(&mut self) -> Result<Reply> {
+        self.reset_view();
+        self.observe().await
+    }
     pub async fn run(&mut self, steps: &[Step]) -> Result<Reply> {
         self.turn(steps, Options::default()).await
     }
@@ -476,6 +490,10 @@ impl Session {
                 return Err(e);
             }
         };
+        if reply.interrupted_by_control() {
+            self.reset_view();
+            return Ok(reply);
+        }
         if let Some(node) = &reply.node {
             self.node = Some(node.clone());
         }

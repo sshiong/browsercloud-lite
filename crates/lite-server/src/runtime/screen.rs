@@ -19,7 +19,29 @@ use tokio_tungstenite::tungstenite::Message as Wire;
 
 type Permit = tokio::sync::OwnedMutexGuard<()>;
 
+// Keep the handoff notification inside the input lock, including cancellation.
+struct HumanPermit {
+    _lock: Permit,
+    human: watch::Sender<bool>,
+}
+impl Drop for HumanPermit {
+    fn drop(&mut self) {
+        self.human.send_replace(false);
+    }
+}
+
 impl LiteRuntime {
+    pub(super) async fn handoff_watch(&self, id: &str) -> Result<watch::Receiver<bool>> {
+        Ok(self
+            .live
+            .lock()
+            .await
+            .get(id)
+            .context("SESSION_NOT_RUNNING")?
+            .human
+            .subscribe())
+    }
+
     pub(crate) async fn agent_permit(&self, id: &str) -> Result<Permit> {
         self.live
             .lock()
@@ -50,7 +72,8 @@ enum Command {
 
 async fn dispatch(
     cmd: Command,
-    permit: &mut Option<Permit>,
+    permit: &mut Option<HumanPermit>,
+    human: &watch::Sender<bool>,
     control: &Arc<Mutex<()>>,
     input: &CdpDesktopInput,
     url: &str,
@@ -62,7 +85,11 @@ async fn dispatch(
             .context("CONTROL_BUSY")?;
         input.rebind(url).await?;
         input.release_all().await?;
-        *permit = Some(p);
+        human.send_replace(true);
+        *permit = Some(HumanPermit {
+            _lock: p,
+            human: human.clone(),
+        });
         return Ok(());
     }
     ensure!(permit.is_some(), "TAKEOVER_REQUIRED");
@@ -285,8 +312,13 @@ pub(crate) async fn upgrade(
         Ok(v) => v,
         Err(e) => return map_runtime_error(e).into_response(),
     };
-    let (control, input, frames) = match rt.live.lock().await.get_mut(&id) {
-        Some(s) => (s.control.clone(), s.input.clone(), subscribe(s, &url)),
+    let (control, human, input, frames) = match rt.live.lock().await.get_mut(&id) {
+        Some(s) => (
+            s.control.clone(),
+            s.human.clone(),
+            s.input.clone(),
+            subscribe(s, &url),
+        ),
         None => return axum::http::StatusCode::CONFLICT.into_response(),
     };
     let serve = move |client: WebSocket| async move {
@@ -340,7 +372,7 @@ pub(crate) async fn upgrade(
                             "PAGE_CHANGED"
                         );
                     }
-                    match dispatch(cmd, &mut permit, &control, &input, &url).await {
+                    match dispatch(cmd, &mut permit, &human, &control, &input, &url).await {
                         Ok(()) => ok = true,
                         Err(e) => unknown = e.to_string() == "INPUT_ACK_UNKNOWN",
                     }

@@ -162,6 +162,35 @@ async def test(c):
             times.append(1000 * (time.monotonic() - t))
         expected = "hits-30" if old else "hits-32"
         assert c.wait(sid, expected)["summary"]["title"] == expected
+        if not old:
+            # Start a real task, then interrupt its wait. Even if the human
+            # satisfies the predicate, the old final click must never run.
+            click = dict(action="click", target=button, duration_ms=0)
+            request = dict(
+                idempotency_key="interrupt",
+                steps=[
+                    click,
+                    dict(action="wait", wait=dict(mode="app_condition",
+                         title_contains="hits-34", timeout_ms=10000)),
+                    click,
+                ],
+            )
+            task = asyncio.create_task(asyncio.to_thread(
+                c.call, path + "/turn-once", request
+            ))
+            await asyncio.to_thread(c.wait, sid, "hits-33")
+            assert (await send(ws, "takeover"))["control"]
+            await send(ws, "click", x=70, y=40)
+            assert not (await send(ws, "release"))["control"]
+            interrupted = await asyncio.wait_for(task, 4)
+            assert interrupted["completed"] == 1
+            assert interrupted["failed"]["index"] == 1
+            assert interrupted["failed"]["code"] in ("CONTROL_BUSY", "CONTROL_CHANGED")
+            assert c.call(path + "/turn-once", request) == interrupted
+            fresh = c.call(path + "/turn", {})
+            assert fresh["view"]["title"] == "hits-34"
+            assert fresh["view"]["mode"] == "full"
+            results["handoff"] = [interrupted["failed"]["code"], fresh["view"]["title"]]
         results["agent_ms"] = stats(times)
         results["agent_samples"] = [round(x, 2) for x in times]
         results["ack_samples"] = [round(x, 2) for x in ack]
