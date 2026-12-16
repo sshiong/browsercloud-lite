@@ -453,6 +453,11 @@ impl LiteRuntime {
         );
         let deadline = Instant::now() + budget;
         let mut last_activity_touch = Instant::now();
+        let mut hint = initial.is_some()
+            && params.mode == "app_condition"
+            && params.title_contains.is_some()
+            && params.text.is_none()
+            && params.url_contains.is_none();
         let mut previous_hash: Option<String> = None;
         let mut previous_visual_hash: Option<String> = None;
         let mut stable_visual_count: u32 = 0;
@@ -551,6 +556,22 @@ impl LiteRuntime {
             if left <= Duration::from_millis(12) {
                 tokio::time::sleep(left).await;
                 return Ok((false, state));
+            }
+            // During the first few frames after input, avoid traversing a large DOM
+            // just to see if the title changed. Always confirm with a fresh full read.
+            if std::mem::take(&mut hint) && left >= Duration::from_millis(120) {
+                let _ = timeout(Duration::from_millis(56), async {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(7)).await;
+                        if self.collector.title_hint(session_id).await.as_deref()
+                            != Some(state.title.as_str())
+                        {
+                            break;
+                        }
+                    }
+                })
+                .await;
+                continue;
             }
             let delay = Duration::from_millis(delay_ms).min(left - Duration::from_millis(10));
             tokio::time::sleep(delay).await;

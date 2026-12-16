@@ -74,3 +74,16 @@ Chromium 仅连接会话的免密回环 HTTP 端口。守卫在本机解析目�
 首次启动需要至少 32 字节高熵的 LITE_BOOTSTRAP_TOKEN，SQLite 只保存摘要。后续启动无需该环境变量。这里的 browsercloud-ctl 保留上游命令兼容性，Compose 命令依赖源仓库的部署文件。独立版直接启动 target/release/browsercloud-lite。不要把带真实 Token 的 CLI 输出重定向到日志或明文配置。
 
 在装有 Chrome 的非 root 环境运行 tests/accept.sh。测试工具额外使用 Python 3、websockets 16、Pillow 和 OpenSSL，服务运行不依赖它们。指定 CHROMIUM_PATH 后可单独执行 BUILD=release python3 tests/smoke.py screen。实测数据及复验范围见 [本机验收](docs/acceptance.md)。
+
+## 减少跨机时间和模型输入
+
+已知控件时，一次 `POST /api/v1/lite/sessions/{id}/turn` 提交输入、点击和等待。MCP 使用 `browser_turn`，额外传 session_id。仅在需要定位时观察。给 query 传控件名称片段可以缩小结果集，过滤只影响返回视图。示例用于受控测试页。
+
+```json
+{"brief":true,"query":"Submit","steps":[{"action":"type","locator":{"role":"textbox","name":"Editor"},"value":"a0"},{"action":"click","locator":{"role":"button","name":"Submit"},"duration_ms":0},{"action":"wait","wait":{"mode":"app_condition","title_contains":"done-a0-1","timeout_ms":2000}}]}
+```
+
+- 默认回复保持兼容。可选 brief 模式把 cursor、title、origin、completed、succeeded 放在顶层。失败仍检查 failed，完整视图用 full，增量用 diff。每行是 `[id, role, name?, attributes?]`。有属性且无名称时，第三项为 null。保留元素 ID、可见性、状态及敏感标志。
+- 复用 cursor 作为 since_cursor。full 包括空数组都要整体替换，遇到 reset 丢弃旧视图。否则删除 removed 中的 ID 后按 diff 更新，缺省 diff 表示没有新增或更新的行。more 表示列表不完整。未带 since_cursor 时始终返回 full。
+- cursor、耗时和节点路由应由调用程序保存。MCP 客户端只向模型提供一份结果，避免把 content 和 structuredContent 重复放入上下文。Rust SDK 的 `for_model()` 已去掉传输字段。
+- 单独计量可用 `uv run --with tiktoken python tests/turn_cost.py 18131 20`，从 stdin 管道提供专用测试令牌，仅对受控回环服务运行。脚本创建并关闭会话，使用 o200k_base 统计原始 REST 响应，不含模型推理、提示词和工具定义。

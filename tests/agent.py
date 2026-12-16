@@ -209,6 +209,47 @@ def run(host, site, token, pid):
         assert any(
             e.get("sensitive") and not e.get("value") for e in mcp["view"]["items"]
         )
+        compact = call(
+            "/mcp",
+            dict(
+                jsonrpc="2.0",
+                id=2,
+                method="tools/call",
+                params=dict(
+                    name="browser_turn",
+                    arguments=dict(
+                        session_id=sid, brief=True, limit=100, since_cursor="expired"
+                    ),
+                ),
+            ),
+        )["result"]["structuredContent"]
+        assert (
+            compact["reset"]
+            and compact["full"]
+            and "fixture-private" not in json.dumps(compact)
+        )
+        assert any(
+            len(item) == 4 and item[2] is None and item[3].get("sensitive")
+            for item in compact["full"]
+        )
+        change = call(
+            path + "/turn", dict(brief=True, limit=100, since_cursor=compact["cursor"])
+        )
+        assert "full" not in change and "diff" not in change and change["succeeded"]
+        failure = call(
+            path + "/turn",
+            dict(
+                brief=True,
+                steps=[
+                    dict(action="click", locator=dict(role="button", name="Missing"))
+                ],
+            ),
+        )
+        assert (
+            not failure["succeeded"]
+            and failure["failed"]["code"] == "LOCATOR_NOT_FOUND"
+        )
+        report["brief"] = True
         reset = call(path + "/turn", dict(since_cursor="expired"))
         assert reset["view"]["mode"] == "full" and reset["view"]["reset"]
         dup = call(

@@ -2131,6 +2131,31 @@ impl CdpStateCollector {
 
     // A checked-out socket is returned only after both document identity checks.
     // Cancellation, tab changes and CDP errors discard it with any pending replies.
+    /// Cheap wake-up hint only. Never authorize an action or complete a wait
+    /// from this sample. Cancellation drops the socket with any unread reply.
+    pub async fn title_hint(&self, id: &str) -> Option<String> {
+        let lock = self.collection_lock(id).await.ok()?;
+        let _guard = lock.try_lock().ok()?;
+        let (target, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
+        socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"document.title.slice(0,1024)","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())).await.ok()?;
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            let mut v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            if v["id"] != 8 {
+                continue;
+            }
+            let title = v.pointer_mut("/result/result/value")?.take();
+            self.snapshot_pool
+                .lock()
+                .await
+                .insert(id.to_owned(), (target, socket));
+            return match title {
+                serde_json::Value::String(t) => Some(t),
+                _ => None,
+            };
+        }
+        None
+    }
+
     async fn pooled_page(&self, id: &str, url: &str) -> anyhow::Result<EvaluatedPageState> {
         let cached = self.snapshot_pool.lock().await.remove(id);
         if let Some((target, mut socket)) = cached.filter(|(target, _)| target == url) {

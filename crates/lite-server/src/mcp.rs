@@ -500,6 +500,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
             "description":"Run 0-20 ordered steps and return a compact view in one call. Use target ID or an exact unique locator {role,name}. Empty steps observe. Pass the last view.cursor as since_cursor for changes. On failure inspect failed.index before continuing.",
             "inputSchema":{"type":"object","required":["session_id"],"properties":{
                     "idempotency_key":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$","description":"Reuse for identical retries within 24 hours. Unknown result requires observation."},
+                "brief":{"type":"boolean","description":"Flat reply with cursor and full or diff rows [id,role,name?,attributes?]. Neither means no changed rows. Apply removed IDs. Full replaces prior state."},
                 "session_id":{"type":"string"},"since_cursor":{"type":"string"},"query":{"type":"string"},
                 "limit":{"type":"integer","minimum":1,"maximum":100},"max_duration_ms":{"type":"integer","maximum":180000},
                 "steps":{"type":"array","maxItems":20,"items":{"type":"object","required":["action"],"properties":{

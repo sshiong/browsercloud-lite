@@ -40,6 +40,8 @@ impl Locator {
 
 #[derive(Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    brief: bool,
     #[serde(default)]
     steps: Vec<ActionStepParams>,
     since_cursor: Option<String>,
@@ -156,6 +158,49 @@ impl Filter {
     }
 }
 
+// Only transform the final projection. Diff comparison, redaction and IDs
+// stay identical. No value can shift into the name slot of an unnamed control.
+fn brief(mut result: Value) -> Value {
+    let view = &mut result["view"];
+    let mode = if view["mode"] == "diff" {
+        "diff"
+    } else {
+        "full"
+    };
+    let mut rows = Vec::new();
+    if let Value::Array(items) = view["items"].take() {
+        for item in items {
+            let Value::Object(mut fields) = item else {
+                unreachable!()
+            };
+            let mut row = vec![fields.remove("id").unwrap(), fields.remove("role").unwrap()];
+            let name = fields.remove("name");
+            if name.is_some() || !fields.is_empty() {
+                row.push(name.unwrap_or(Value::Null));
+            }
+            if !fields.is_empty() {
+                row.push(Value::Object(fields));
+            }
+            rows.push(Value::Array(row));
+        }
+    }
+    let mut out = json!({"title":view["title"],"origin":view["origin"],"cursor":view["cursor"]});
+    if !rows.is_empty() || mode == "full" {
+        out[mode] = Value::Array(rows);
+    }
+    for key in ["more", "reset", "removed"] {
+        if let Some(value) = view.get(key).filter(|v| **v != false) {
+            out[key] = value.clone();
+        }
+    }
+    out["completed"] = result["completed"].take();
+    out["succeeded"] = result["succeeded"].take();
+    if let Some(failed) = result.get_mut("failed") {
+        out["failed"] = failed.take();
+    }
+    out
+}
+
 impl LiteRuntime {
     pub async fn turn(&self, caller: &AgentTokenRecord, id: &str, params: Turn) -> Result<Value> {
         let before = Instant::now();
@@ -220,6 +265,6 @@ impl LiteRuntime {
             result["failed"] =
                 json!({"index":step.index,"code":code,"durationMs":step.duration_ms});
         }
-        Ok(result)
+        Ok(if params.brief { brief(result) } else { result })
     }
 }
