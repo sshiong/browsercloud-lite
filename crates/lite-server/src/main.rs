@@ -139,7 +139,7 @@ async fn serve() -> Result<()> {
         }
     });
 
-    let app = build_router(runtime.clone());
+    let app = lite_server::viewer::mount(build_router(runtime.clone()));
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;

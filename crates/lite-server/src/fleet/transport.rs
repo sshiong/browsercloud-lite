@@ -49,6 +49,7 @@ pub(super) async fn listen(
         crate::security::hash_token(&ep.token()?),
         authenticate,
     ));
+    let router = crate::viewer::mount(router);
     let listener = tokio::net::TcpListener::bind(
         std::env::var("LITE_BIND_ADDR").unwrap_or_else(|_| ep.authority()),
     )

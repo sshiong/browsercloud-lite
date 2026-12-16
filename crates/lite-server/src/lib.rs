@@ -15,6 +15,7 @@ pub mod runtime;
 pub mod security;
 pub mod store;
 pub mod vault;
+pub mod viewer;
 
 pub use mcp::build_router;
 pub use runtime::{LiteConfig, LiteRuntime};

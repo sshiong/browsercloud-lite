@@ -58,6 +58,12 @@ impl LiteRuntime {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Tabs,
+    OpenTab { url: Option<String> },
+    SwitchTab { tab_id: String },
+    CloseTab { tab_id: String },
+    Navigate { url: String },
+    History { delta: i32 },
     Takeover,
     Release,
     Move { x: i32, y: i32 },
@@ -69,6 +75,53 @@ enum Command {
     Text { text: String },
     Wheel { dx: i32, dy: i32 },
 }
+
+impl LiteRuntime {
+    async fn tab_action(
+        &self,
+        caller: &AgentTokenRecord,
+        id: &str,
+        cmd: Command,
+        snap: &state_collector::TabSnapshot,
+    ) -> Result<()> {
+        let count = snap.tabs.len();
+        let rec = self.require_owned_session(caller, id)?;
+        let validate = |url: &str| {
+            validate_navigation_url_with_policy(
+                url,
+                self.config.allow_private_network,
+                &self.effective_private_hosts(&rec),
+            )
+        };
+        match cmd {
+            Command::OpenTab { url } => {
+                ensure!(count < self.limits.tab_budget as usize, "TAB_QUOTA");
+                let dest = url
+                    .as_deref()
+                    .map(validate)
+                    .transpose()?
+                    .unwrap_or_else(|| "about:blank".into());
+                self.collector.open_tab(id, &dest).await?;
+            }
+            Command::SwitchTab { tab_id } => self.collector.activate_tab(id, &tab_id).await?,
+            Command::CloseTab { tab_id } => {
+                ensure!(count > 1, "LAST_TAB");
+                self.collector.close_tab(id, &tab_id).await?;
+            }
+            Command::Navigate { url } => self.collector.navigate(id, &validate(&url)?).await?,
+            Command::History { delta } => {
+                self.collector
+                    .history_step(id, &snap.active_tab_id, delta)
+                    .await?
+            }
+            _ => unreachable!(),
+        }
+        self.store.touch_session_activity(id, None)?;
+        Ok(())
+    }
+}
+
+type Reply = (Message, bool, Option<watch::Receiver<Latest>>);
 
 async fn dispatch(
     cmd: Command,
@@ -96,7 +149,13 @@ async fn dispatch(
     let ledger = input.ledger_snapshot().await;
     let seq = ledger.last_sequence + 1;
     match cmd {
-        Command::Takeover => unreachable!(),
+        Command::Takeover
+        | Command::Tabs
+        | Command::OpenTab { .. }
+        | Command::SwitchTab { .. }
+        | Command::CloseTab { .. }
+        | Command::History { .. }
+        | Command::Navigate { .. } => unreachable!(),
         Command::Release => {
             input.release_all().await?;
             *permit = None;
@@ -257,17 +316,25 @@ async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
 async fn write_view(
     mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
     mut frames: watch::Receiver<Latest>,
-    mut replies: mpsc::Receiver<(Message, bool)>,
+    mut replies: mpsc::Receiver<Reply>,
     options: Options,
 ) -> Result<()> {
     let mut boost_until = tokio::time::Instant::now();
     let mut next = tokio::time::Instant::now();
     let mut pending = false;
+    let mut ended = false;
+    let mut deadline = next;
     loop {
         let out = tokio::select! {
             biased;
             msg=replies.recv()=>{
-                let (msg,interactive)=msg.context("DISCONNECTED")?;
+                let (msg,interactive,swap)=msg.context("DISCONNECTED")?;
+                if let Some(rx)=swap {
+                    frames=rx;
+                    pending=false;
+                    ended=false;
+                    next=tokio::time::Instant::now();
+                }
                 if options.fps.is_none() && interactive {
                     let now=tokio::time::Instant::now();
                     if now>=boost_until {next=now;}
@@ -283,8 +350,9 @@ async fn write_view(
                 let frame=frames.borrow_and_update().clone().context("FRAME_MISSING")?;
                 frame.message(options.format=="jpeg")?
             }
-            changed=frames.changed(),if !pending=>{
-                changed?;
+            _=tokio::time::sleep_until(deadline),if ended=>bail!("CAPTURE_ENDED"),
+            changed=frames.changed(),if !pending && !ended=>{
+                if changed.is_err(){ended=true;deadline=tokio::time::Instant::now()+Duration::from_secs(7);continue;}
                 pending=true;
                 continue;
             }
@@ -308,16 +376,17 @@ pub(crate) async fn upgrade(
         return axum::http::StatusCode::BAD_REQUEST.into_response();
     }
     let active = rt.begin_active_op(&id);
-    let url = match rt.active_page_ws_for_agent(&caller, &id).await {
+    let mut url = match rt.active_page_ws_for_agent(&caller, &id).await {
         Ok(v) => v,
         Err(e) => return map_runtime_error(e).into_response(),
     };
-    let (control, human, input, frames) = match rt.live.lock().await.get_mut(&id) {
+    let (control, human, input, frames, changes) = match rt.live.lock().await.get_mut(&id) {
         Some(s) => (
             s.control.clone(),
             s.human.clone(),
             s.input.clone(),
             subscribe(s, &url),
+            s.tabs_changed.clone(),
         ),
         None => return axum::http::StatusCode::CONFLICT.into_response(),
     };
@@ -333,19 +402,33 @@ pub(crate) async fn upgrade(
             let mut tick = tokio::time::interval(Duration::from_secs(5));
             let mut seen = Instant::now();
             let mut last = None;
+            let mut updates = changes.subscribe();
+            let mut ownership = human.subscribe();
+            let mut watching = false;
+            let mut previous = Value::Null;
             loop {
                 let msg = tokio::select! {
                     _=tick.tick()=>{
                         ensure!(seen.elapsed()<Duration::from_secs(20)&&authorize(&rt,&headers,"admin").is_ok(),"EXPIRED");
-                        ensure!(rt.collector.active_page_websocket(&id).await?==url,"PAGE_CHANGED");
-                        tx.try_send((Message::Ping(vec![]),false))?;
-                        continue
+                        tx.try_send((Message::Ping(vec![]),false,None))?;
+                        if !watching {
+                            ensure!(rt.collector.active_page_websocket(&id).await?==url,"PAGE_CHANGED");
+                            continue;
+                        }
+                        None
                     }
+                    _=updates.changed(),if watching=>None,
+                    _=ownership.changed(),if watching=>None,
                     _=tx.closed()=>break,
-                    msg=source.next()=>msg,
+                    msg=source.next()=>Some(msg),
                 };
-                seen = Instant::now();
-                let text = match msg {
+                let automatic = msg.is_none();
+                if !automatic {
+                    seen = Instant::now();
+                }
+                let text = match msg
+                    .unwrap_or_else(|| Some(Ok(Message::Text(r#"{"op":"tabs"}"#.into()))))
+                {
                     Some(Ok(Message::Text(s))) => s,
                     Some(Ok(Message::Pong(_) | Message::Ping(_))) => continue,
                     _ => break,
@@ -357,6 +440,12 @@ pub(crate) async fn upgrade(
                     .remove("seq")
                     .map(serde_json::from_value::<u64>)
                     .transpose()?;
+                let expected = value
+                    .as_object_mut()
+                    .context("BAD_COMMAND")?
+                    .remove("expected_tab")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()?;
                 let cmd: Command = serde_json::from_value(value)?;
                 let change = matches!(cmd, Command::Takeover | Command::Release);
                 let duplicate = seq.zip(last).is_some_and(|(a, b)| a <= b);
@@ -366,11 +455,82 @@ pub(crate) async fn upgrade(
                     if seq.is_some() {
                         last = seq;
                     }
-                    if !matches!(cmd, Command::Release) && permit.is_some() {
-                        ensure!(
-                            rt.collector.active_page_websocket(&id).await? == url,
-                            "PAGE_CHANGED"
-                        );
+                    let tabs = matches!(cmd, Command::Tabs);
+                    let edit = matches!(
+                        cmd,
+                        Command::OpenTab { .. }
+                            | Command::SwitchTab { .. }
+                            | Command::CloseTab { .. }
+                            | Command::History { .. }
+                            | Command::Navigate { .. }
+                    );
+                    if tabs || edit {
+                        watching = true;
+                        let mut snap = rt.collector.tab_snapshot(&id).await?;
+                        let mut error = None;
+                        if edit {
+                            if permit.is_none() {
+                                error = Some("TAKEOVER_REQUIRED");
+                            } else if expected.as_ref() != Some(&snap.active_tab_id)
+                                || snap.active_websocket_url != url
+                            {
+                                error = Some("STALE_TAB");
+                            } else {
+                                input.release_all().await?;
+                                let result = timeout(
+                                    Duration::from_secs(12),
+                                    rt.tab_action(&caller, &id, cmd, &snap),
+                                )
+                                .await;
+                                error = match result {
+                                    Ok(Ok(())) => None,
+                                    Ok(Err(e)) => Some(match e.to_string().as_str() {
+                                        "TAB_QUOTA" => "TAB_QUOTA",
+                                        "LAST_TAB" => "LAST_TAB",
+                                        "NO_HISTORY_ENTRY" => "NO_HISTORY_ENTRY",
+                                        _ => "TAB_ACTION_FAILED",
+                                    }),
+                                    Err(_) => Some("INPUT_ACK_UNKNOWN"),
+                                };
+                                changes.send_replace(());
+                                updates.borrow_and_update();
+                                snap = rt.collector.tab_snapshot(&id).await?;
+                            }
+                        }
+                        let mut swap = None;
+                        if snap.active_websocket_url != url {
+                            url = snap.active_websocket_url;
+                            if permit.is_some() {
+                                input.rebind(&url).await?;
+                            }
+                            let mut live = rt.live.lock().await;
+                            swap = Some(subscribe(
+                                live.get_mut(&id).context("SESSION_NOT_RUNNING")?,
+                                &url,
+                            ));
+                        }
+                        let mut reply = json!({"ok":error.is_none(),"control":permit.is_some(),"occupied":*human.borrow(),"activeTabId":snap.active_tab_id,"tabs":snap.tabs,"tabLimit":rt.limits.tab_budget,"switched":swap.is_some()});
+                        if automatic && previous == reply && swap.is_none() {
+                            continue;
+                        }
+                        previous = reply.clone();
+                        if let Some(n) = seq {
+                            reply["seq"] = json!(n);
+                        }
+                        if let Some(e) = error {
+                            reply["error"] = json!(e);
+                        }
+                        tx.try_send((Message::Text(reply.to_string()), edit, swap))?;
+                        continue;
+                    }
+                    if !matches!(cmd, Command::Release) && (permit.is_some() || watching) {
+                        let snap = rt.collector.tab_snapshot(&id).await?;
+                        if snap.active_websocket_url != url
+                            || (watching && expected.as_ref() != Some(&snap.active_tab_id))
+                        {
+                            tx.try_send((Message::Text(json!({"ok":false,"seq":seq,"control":permit.is_some(),"error":"STALE_TAB"}).to_string()),false,None))?;
+                            continue;
+                        }
                     }
                     match dispatch(cmd, &mut permit, &human, &control, &input, &url).await {
                         Ok(()) => ok = true,
@@ -383,6 +543,7 @@ pub(crate) async fn upgrade(
                         );
                     }
                     if ok && change {
+                        ownership.borrow_and_update();
                         rt.store.record_audit(
                             &caller.agent_id,
                             Some(&id),
@@ -396,7 +557,8 @@ pub(crate) async fn upgrade(
                         );
                     }
                 }
-                let mut reply = json!({"ok":ok,"control":permit.is_some()});
+                let mut reply =
+                    json!({"ok":ok,"control":permit.is_some(),"occupied":*human.borrow()});
                 if let Some(n) = seq {
                     reply["seq"] = json!(n);
                 }
@@ -406,7 +568,11 @@ pub(crate) async fn upgrade(
                 if unknown {
                     reply["error"] = json!("INPUT_ACK_UNKNOWN");
                 }
-                tx.try_send((Message::Text(reply.to_string()), ok && permit.is_some()))?;
+                tx.try_send((
+                    Message::Text(reply.to_string()),
+                    ok && permit.is_some(),
+                    None,
+                ))?;
             }
             Ok::<_, anyhow::Error>(())
         };

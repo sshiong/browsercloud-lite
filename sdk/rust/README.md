@@ -76,3 +76,22 @@ view 默认包含最多 30 个控件，limit 可设为 1 到 100。query 对角�
 ## 验收
 
 在仓库根目录执行 `bash tests/accept.sh`。其中 [真实 Chrome 验收](../../tests/agent.py) 运行 [Rust 示例](examples/agent.rs) 检查单机功能，[多节点验收](../../tests/fleet.py) 用同一 SDK 通过 A 并发读取 B、C。详细指标见[性能记录](../../docs/agent-performance.md)。
+
+### 同一会话内操作标签页
+
+`session.tabs().await?` 返回标签列表、当前 ID 和容量，无需采集 DOM。标签 ID 仅用于所属会话，切换后按新视图重新定位元素。示例假定 session 已连接，执行时检查每次回复的 succeeded 字段。
+
+```rust
+let first = session.tabs().await?.active_tab_id;
+let opened = session.run(&[Step::open_tab("https://example.org")]).await?;
+if opened.succeeded {
+    let second = session.tabs().await?.active_tab_id;
+    if first != second {
+        let back = session.run(&[Step::switch_tab(&first)]).await?;
+        if back.succeeded {
+            let closed = session.run(&[Step::close_tab(&second)]).await?;
+            assert!(closed.succeeded);
+        }
+    }
+}
+```

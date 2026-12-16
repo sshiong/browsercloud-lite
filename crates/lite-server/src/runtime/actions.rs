@@ -92,6 +92,15 @@ impl LiteRuntime {
         let record = self.require_owned_session(caller, session_id)?;
         let _active_op = self.begin_active_op(session_id);
         self.ensure_running(&record).await?;
+        if params.mode == "tabs" {
+            let snapshot = self.collector.tab_snapshot(session_id).await?;
+            let active = snapshot.tabs.iter().find(|t| t.active);
+            self.store
+                .touch_session_activity(session_id, active.map(|t| t.url.as_str()))?;
+            return Ok(
+                json!({"sessionId":session_id,"activeTabId":snapshot.active_tab_id,"tabs":snapshot.tabs,"tabLimit":self.limits.tab_budget}),
+            );
+        }
         let state = self.refresh_state(session_id).await?;
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
@@ -717,6 +726,9 @@ impl LiteRuntime {
         input.rebind(&ws).await?;
         let action = step.action.trim().to_ascii_lowercase();
 
+        if matches!(action.as_str(), "open_tab" | "switch_tab" | "close_tab") {
+            input.release_all().await?;
+        }
         match action.as_str() {
             "scroll" => {
                 let dy = step.delta_y.unwrap_or(480).clamp(-2000, 2000);
@@ -1062,6 +1074,11 @@ impl LiteRuntime {
             _ => bail!("ACTION_UNSUPPORTED"),
         }
 
+        if matches!(action.as_str(), "open_tab" | "switch_tab" | "close_tab") {
+            if let Some(live) = self.live.lock().await.get(session_id) {
+                live.tabs_changed.send_replace(());
+            }
+        }
         self.refresh_state(session_id).await
     }
 }

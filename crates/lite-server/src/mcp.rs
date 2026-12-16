@@ -375,13 +375,13 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_observe",
-            "description": "Observe page state using mode: 'tree' (full structured summary), 'find' (semantic search including offscreen elements and <select> options), 'inspect' (exact element IDs), or 'diff' (incremental DOM delta since since_state_version).",
+            "description": "Observe page state using mode: 'tabs' (tab IDs and titles without DOM), 'tree' (full structured summary), 'find' (semantic search including offscreen elements and <select> options), 'inspect' (exact element IDs), or 'diff' (incremental DOM delta since since_state_version).",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id"],
                 "properties": {
                     "session_id": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["tree", "find", "inspect", "diff"], "default": "tree" },
+                    "mode": { "type": "string", "enum": ["tree", "find", "inspect", "diff", "tabs"], "default": "tree" },
                     "query": { "type": "string" },
                     "roles": { "type": "array", "items": { "type": "string" } },
                     "include_hidden": { "type": "boolean", "default": false },

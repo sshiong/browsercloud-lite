@@ -376,10 +376,10 @@ struct CdpVersion {
 }
 
 #[derive(Debug, Clone)]
-struct TabSnapshot {
-    tabs: Vec<BrowserTab>,
-    active_tab_id: String,
-    active_websocket_url: String,
+pub struct TabSnapshot {
+    pub tabs: Vec<BrowserTab>,
+    pub active_tab_id: String,
+    pub active_websocket_url: String,
 }
 
 /// 从 Chromium CDP 权威接口读取的轻量 Session 资源指标。
@@ -1043,7 +1043,7 @@ impl CdpStateCollector {
         )
     }
 
-    async fn tab_snapshot(&self, session_id: &str) -> anyhow::Result<TabSnapshot> {
+    pub async fn tab_snapshot(&self, session_id: &str) -> anyhow::Result<TabSnapshot> {
         let endpoint = self.endpoint(session_id).await?;
         let page_targets = Self::list_targets(&endpoint)
             .await?
@@ -1586,9 +1586,12 @@ impl CdpStateCollector {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        if let Some(cursor) = self.cursors.lock().await.get_mut(session_id) {
-            cursor.active_tab_id = tab_id.to_owned();
-        }
+        self.cursors
+            .lock()
+            .await
+            .entry(session_id.to_owned())
+            .or_default()
+            .active_tab_id = tab_id.to_owned();
         Ok(())
     }
 
@@ -2765,6 +2768,45 @@ impl CdpStateCollector {
             ));
         }
         anyhow::bail!("CDP websocket closed before Page.getFrameTree completed")
+    }
+
+    /// Use Chromium's real per-page history. Never resolve an entry on another tab.
+    pub async fn history_step(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        delta: i32,
+    ) -> anyhow::Result<()> {
+        let page = self.tab_snapshot(session_id).await?;
+        anyhow::ensure!(page.active_tab_id == tab_id, "STALE_TAB");
+        let ws = &page.active_websocket_url;
+        if delta == 0 {
+            Self::cdp_command_with_params(ws, "Page.reload", 406, serde_json::json!({})).await?;
+        } else {
+            anyhow::ensure!(matches!(delta, -1 | 1), "INVALID_HISTORY_STEP");
+            let history = Self::cdp_command_with_params(
+                ws,
+                "Page.getNavigationHistory",
+                407,
+                serde_json::json!({}),
+            )
+            .await?;
+            let entry = history["currentIndex"]
+                .as_i64()
+                .and_then(|i| i.checked_add(i64::from(delta)))
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| history["entries"].get(i))
+                .and_then(|e| e["id"].as_i64())
+                .context("NO_HISTORY_ENTRY")?;
+            Self::cdp_command_with_params(
+                ws,
+                "Page.navigateToHistoryEntry",
+                408,
+                serde_json::json!({"entryId":entry}),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     pub async fn navigate(&self, session_id: &str, url: &str) -> anyhow::Result<()> {

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>远程浏览器 · BrowserCloud</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#10151b;color:#e2eaf1;--mint:#91e8c5;--line:#303a46}
+body{margin:0;display:grid;height:100dvh;grid-template-columns:218px minmax(0,1fr);overflow:hidden}
+aside,section{display:flex;flex-direction:column;min-height:0;min-width:0}
+aside{border-right:1px solid var(--line);padding:16px 12px;gap:12px}
+header,nav,form,footer,.row{display:flex;align-items:center;gap:7px}
+header{justify-content:space-between;font-weight:650;padding-left:6px}
+button,input{font:inherit;border:none;border-radius:8px;background:#293440;padding:9px 13px;color:inherit;white-space:nowrap}
+button{cursor:pointer}
+button:hover:enabled{background:#3c4957}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
+input{min-width:0;flex:1;background:#10151b;border:1px solid #3d4955}
+#sessions{overflow:auto;flex:1}
+#sessions button{display:block;text-align:left;width:100%;background:transparent;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis}
+#sessions button:hover{background:#1c252f}
+#sessions button[aria-current=true]{background:#233b38;color:var(--mint)}
+small{display:block;font-size:12px;color:#9cabb9;margin-top:5px}
+nav,form{padding:8px 12px;background:#1c242e}
+nav{padding-bottom:0}
+#tabs{display:flex;overflow:auto;scrollbar-width:thin;gap:4px}
+.row{flex:0 0 auto;gap:0;border-radius:8px;background:#28323d}
+.row.active{background:#3e5162}
+.row button{background:transparent;max-width:175px;overflow:hidden;text-overflow:ellipsis}
+.row button+button{padding-inline:10px}
+#toggle:not(:disabled),#login button{background:var(--mint);color:#112c27;font-weight:600}
+#toggle.held:not(:disabled){background:#ffce87}
+main{display:grid;place-items:center;flex:1;min-height:0;background:#080c10;position:relative}
+img{position:absolute;inset:0;height:100%;width:100%;object-fit:contain;outline:none!important}
+#hint{color:#9cabb9}
+footer{padding:8px 14px;font-size:12px;color:#bccbd7;min-height:36px;justify-content:space-between}
+#err{color:#ffc189}
+dialog{width:min(400px,94vw);border:1px solid #445364;border-radius:16px;background:#1c242e;padding:24px}
+dialog::backdrop{background:#0b1016f5}
+#login{flex-direction:column;align-items:stretch;padding:0;gap:14px}
+@media(max-width:760px){body{grid-template-columns:100%;grid-template-rows:auto 1fr}aside{flex-direction:row;gap:6px;padding:6px;border:0}header span{display:none}#sessions{display:flex;gap:4px}#sessions button{width:auto;flex-shrink:0;margin:0;max-width:150px}small{display:none}button{padding:8px}form{flex-wrap:wrap}#address{min-width:85px}}
+</style>
+<aside>
+<header><span>浏览器</span><button id="refresh" title="刷新列表">↻</button></header>
+<button id="create">＋ 新建浏览器</button>
+<div id="sessions"></div>
+<button id="logout">断开</button>
+</aside>
+<section>
+<nav><div id="tabs"></div><button id="add" title="在当前会话新建标签页" aria-label="新建标签页" disabled>＋</button></nav>
+<form id="bar">
+<button type="button" data-step="-1" title="后退" disabled>←</button>
+<button type="button" data-step="1" title="前进" disabled>→</button>
+<button type="button" data-step="0" title="重新加载" disabled>↻</button>
+<input id="address" placeholder="输入网址或搜索" autocomplete="off" disabled>
+<button id="go" disabled>前往</button>
+<button type="button" id="toggle" disabled>接管浏览器</button>
+</form>
+<main><span id="hint">选择一个浏览器，或新建独立会话</span><img id="screen" tabindex="0" draggable="false" hidden alt="远程浏览器画面"></main>
+<footer><span id="status" role="status">未连接</span><span id="err" role="alert"></span></footer>
+</section>
+<dialog id="gate"><form id="login">
+<strong>连接 BrowserCloud</strong>
+<label for="token">管理员令牌</label>
+<input type="password" id="token" autocomplete="off" required>
+<small id="note">仅本次连接使用。断开后需重新输入。</small>
+<button>连接</button>
+</form></dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const api='/api/v1/lite/sessions', image=$('screen'), addr=$('address')
+let token='', sid='', socket=null, selected='', tabs=[], sessions=[], held=false, occupied=false
+let limit=0, waiting=false, seq=0, generation=0, listing=0, retry, probe, drawable=false, frame=0
+const pending=new Map(), orders=new Map()
+function error(text=''){ $('err').textContent=text }
+function render(){
+  const ready=!!selected && socket?.readyState===1, enabled=ready && held && !waiting
+  $('toggle').disabled=!ready||waiting
+  $('toggle').classList.toggle('held',held)
+  $('toggle').textContent=waiting?'处理中…':held?'交还 Agent':'接管浏览器'
+  $('add').disabled=!enabled||tabs.length>=limit
+  addr.disabled=$('go').disabled=!enabled
+  for(const btn of document.querySelectorAll('[data-step]'))btn.disabled=!enabled
+  $('status').textContent=!sid?'未选择浏览器':!ready?'正在连接…':held?'本窗口操控中':occupied?'其他窗口操控中':'仅观看 · 点击接管后操作'
+  const strip=$('tabs')
+  strip.replaceChildren()
+  for(const t of tabs){
+    const row=document.createElement('div'), tab=document.createElement('button'), close=document.createElement('button')
+    row.className='row'+(t.active?' active':'')
+    tab.textContent=t.url==='about:blank'?'新标签页':t.title||t.url
+    tab.title=t.url
+    tab.disabled=!enabled
+    tab.onclick=()=>{if(!t.active)action('switch_tab',{tab_id:t.tab_id})}
+    close.textContent='×'
+    close.title='关闭标签页'
+    close.disabled=!enabled||tabs.length<2
+    close.onclick=()=>action('close_tab',{tab_id:t.tab_id})
+    row.append(tab,close)
+    strip.append(row)
+  }
+}
+function list(){
+  $('sessions').replaceChildren(...sessions.map(s=>{
+    const btn=document.createElement('button'), desc=document.createElement('small')
+    btn.textContent=s.displayName||'浏览器'
+    desc.textContent=[s.node,s.sessionId.slice(-6),s.state].filter(Boolean).join(' · ')
+    btn.append(desc)
+    btn.setAttribute('aria-current',s.sessionId===sid)
+    btn.onclick=()=>{if(!waiting && sid!==s.sessionId)select(s.sessionId)}
+    return btn
+  }))
+}
+async function request(data){
+  const init={headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(30000)}
+  if(data){init.method='POST';init.headers['Content-Type']='application/json';init.body=JSON.stringify(data)}
+  const res=await fetch(api,init)
+  if(!res.ok)throw new Error(String(res.status))
+  return res.json()
+}
+async function refresh(){
+  const n=++listing, result=await request()
+  if(n!==listing)return
+  sessions=result.sessions
+  for(const id of orders.keys())if(!sessions.some(s=>s.sessionId===id))orders.delete(id)
+  if(sid && !result.unavailable?.length && !sessions.some(s=>s.sessionId===sid))select('')
+  list()
+  error(result.unavailable?.length?'部分节点不可用':'')
+}
+$('refresh').onclick=()=>refresh().catch(()=>error('刷新失败，请检查连接'))
+$('create').onclick=async()=>{
+  if(waiting)return
+  const n=generation
+  $('create').disabled=true
+  try{
+    const {session}=await request({interactive:true,name:'浏览器 '+(sessions.length+1)})
+    if(n!==generation)return
+    ++listing
+    sessions.push(session)
+    select(session.sessionId)
+  }catch{error('创建未确认，请刷新列表核对容量和会话')}
+  finally{$('create').disabled=false}
+}
+function clearFrame(){
+  frame++
+  drawable=false
+  image.hidden=true
+  image.removeAttribute('src')
+}
+function disconnect(){
+  generation++
+  clearTimeout(retry)
+  clearTimeout(probe)
+  if(socket){socket.close();socket=null}
+  for(const finish of pending.values())finish(null)
+  pending.clear()
+  tabs=[];selected='';addr.value=''
+  waiting=held=occupied=false
+  clearFrame()
+}
+function select(id){
+  disconnect()
+  sid=id
+  list();render();error()
+  $('hint').textContent=id?'等待远程画面…':'选择一个浏览器，或新建独立会话'
+  if(!id)return
+  const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?format=jpeg',location.href)
+  url.protocol=location.protocol==='https:'?'wss:':'ws:'
+  const auth=btoa(token).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+  const ws=socket=new WebSocket(url,['lite-v1',auth])
+  const timer=setTimeout(()=>ws.close(),12000)
+  ws.onopen=()=>{clearTimeout(timer);if(ws===socket)send('tabs')}
+  ws.onclose=()=>{
+    clearTimeout(timer)
+    if(ws!==socket)return
+    disconnect();render();error('连接中断，正在重连')
+    retry=setTimeout(()=>select(id),2200)
+  }
+  ws.onmessage=e=>{
+    if(ws!==socket)return
+    if(typeof e.data!=='string'){
+      const src=URL.createObjectURL(e.data), current=++frame
+      image.src=src
+      image.decode().then(()=>{
+        if(frame===current&&ws===socket){image.hidden=false;drawable=true;$('hint').textContent=''}
+      }).catch(()=>{}).finally(()=>URL.revokeObjectURL(src))
+      return
+    }
+    const msg=JSON.parse(e.data)
+    if(msg.tabs){
+      const changed=selected!==msg.activeTabId
+      if(msg.switched){clearFrame();$('hint').textContent='切换标签页…'}
+      selected=msg.activeTabId
+      const order=orders.get(sid)||new Map()
+      tabs=msg.tabs.sort((a,b)=>(order.get(a.tab_id)??Infinity)-(order.get(b.tab_id)??Infinity))
+      orders.set(sid,new Map(tabs.map((t,i)=>[t.tab_id,i])))
+      occupied=msg.occupied;limit=msg.tabLimit
+      const url=tabs.find(t=>t.active)?.url
+      if(changed||document.activeElement!==addr)addr.value=url==='about:blank'?'':url||''
+      held=msg.control
+      render()
+      if(changed)$('tabs').querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'})
+    }else if(held!==msg.control||msg.occupied!==undefined&&occupied!==msg.occupied){
+      held=msg.control;occupied=msg.occupied??held;render()
+    }
+    if(!msg.ok){
+      error(({NO_HISTORY_ENTRY:'没有更多浏览记录',STALE_TAB:'标签页已变化，操作未执行',TAB_QUOTA:'已达标签上限',LAST_TAB:'请保留一个标签页'})[msg.error]||'操作未确认，请核对页面')
+      if(msg.error==='STALE_TAB')send('tabs')
+    }
+    pending.get(msg.seq)?.(msg)
+  }
+}
+function send(op,data={}){
+  const ws=socket,id=++seq
+  if(!ws||ws.readyState!==1)return Promise.resolve(null)
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>ws.close(),16000)
+    pending.set(id,msg=>{clearTimeout(timer);pending.delete(id);resolve(msg)})
+    ws.send(JSON.stringify({op,seq:id,expected_tab:selected||undefined,...data}))
+  })
+}
+function inspectSoon(){
+  const ws=socket
+  clearTimeout(probe)
+  probe=setTimeout(()=>{if(ws===socket)send('tabs')},420)
+}
+async function action(op,data){
+  if(waiting||!selected)return
+  const ws=socket
+  waiting=true;error();render()
+  const reply=await send(op,data)
+  if(ws!==socket)return
+  waiting=false;render()
+  if(reply?.ok){
+    if(op==='open_tab'){addr.focus();addr.select()}
+    if(['navigate','history','release','takeover'].includes(op))inspectSoon()
+  }
+}
+for(const btn of document.querySelectorAll('[data-step]'))btn.onclick=()=>action('history',{delta:Number(btn.dataset.step)})
+$('toggle').onclick=()=>action(held?'release':'takeover')
+$('add').onclick=()=>action('open_tab')
+addr.onfocus=()=>addr.select()
+$('bar').onsubmit=e=>{
+  e.preventDefault()
+  const v=addr.value.trim()
+  if(!v||!held)return
+  addr.blur()
+  const url=/^https?:\/\//i.test(v)?v:/^[^ ]+\.[^ ]+$/.test(v)?'https://'+v:'https://www.google.com/search?q='+encodeURIComponent(v)
+  action('navigate',{url})
+}
+function canInput(){return held&&drawable&&!waiting&&selected}
+image.onclick=e=>{
+  if(!canInput())return
+  const rect=image.getBoundingClientRect(),scale=Math.min(rect.width/image.naturalWidth,rect.height/image.naturalHeight)
+  const x=Math.floor((e.clientX-rect.left-rect.width/2)/scale+image.naturalWidth/2)
+  const y=Math.floor((e.clientY-rect.top-rect.height/2)/scale+image.naturalHeight/2)
+  if(x>=0&&x<image.naturalWidth&&y>=0&&y<image.naturalHeight){image.focus();send('click',{x,y});inspectSoon()}
+}
+let wheel
+image.onwheel=e=>{
+  if(!canInput())return
+  e.preventDefault()
+  if(!wheel){
+    const ws=socket,tab=selected
+    wheel={dx:0,dy:0}
+    requestAnimationFrame(()=>{const d=wheel;wheel=null;if(canInput()&&ws===socket&&tab===selected)send('wheel',d)})
+  }
+  wheel.dx+=Math.round(e.deltaX);wheel.dy+=Math.round(e.deltaY)
+}
+image.onpaste=e=>{if(canInput())send('text',{text:e.clipboardData.getData('text/plain')})}
+image.onkeydown=e=>{
+  if(!canInput()||e.metaKey||e.ctrlKey||e.isComposing)return
+  const key=e.key
+  e.preventDefault()
+  if(key.length===1)send('text',{text:key})
+  else if(/^(Enter|Tab|Escape|Backspace|Delete|Arrow.*)$/.test(key)){
+    send('key_down',{key});send('key_up',{key});if(key==='Enter')inspectSoon()
+  }
+}
+$('logout').onclick=()=>{++listing;orders.clear();token='';sessions=[];select('');$('gate').showModal()}
+$('login').onsubmit=async e=>{
+  e.preventDefault()
+  if(!isSecureContext){$('note').textContent='请使用 HTTPS 或本机安全隧道';return}
+  token=$('token').value.trim()
+  $('token').value=''
+  try{await refresh();$('gate').close()}
+  catch{token='';$('note').textContent='连接失败，请检查地址和令牌'}
+}
+$('gate').oncancel=e=>e.preventDefault()
+$('gate').showModal()
+window.onpagehide=()=>{token='';disconnect()}
+window.onpageshow=e=>{if(e.persisted)location.reload()}
+</script>
+</html>

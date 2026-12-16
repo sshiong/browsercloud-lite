@@ -90,6 +90,20 @@ pub struct Element {
     pub clipped: bool,
 }
 #[derive(Deserialize)]
+pub struct Tab {
+    pub tab_id: String,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabList {
+    pub active_tab_id: String,
+    pub tabs: Vec<Tab>,
+    pub tab_limit: usize,
+}
+#[derive(Deserialize)]
 pub struct View {
     pub cursor: String,
     pub mode: String,
@@ -229,6 +243,15 @@ impl Step {
         let mut s = Self::on("press_key", target);
         s.0["key"] = json!(key);
         s
+    }
+    pub fn open_tab(url: &str) -> Self {
+        Self(json!({"action":"open_tab","tab_url":url}))
+    }
+    pub fn switch_tab(id: &str) -> Self {
+        Self(json!({"action":"switch_tab","tab_id":id}))
+    }
+    pub fn close_tab(id: &str) -> Self {
+        Self(json!({"action":"close_tab","tab_id":id}))
     }
     pub fn scroll(dy: i32) -> Self {
         Self(json!({"action":"scroll","delta_y":dy}))
@@ -429,6 +452,16 @@ impl Session {
     pub fn reset_view(&mut self) {
         self.cursor = None;
         self.elements.clear();
+    }
+    /// Read only this session's tab metadata, without collecting DOM or changing the view cursor.
+    pub async fn tabs(&self) -> Result<TabList> {
+        self.client
+            .post(
+                &format!("/{}/observe", self.id),
+                &json!({"mode":"tabs"}),
+                30,
+            )
+            .await
     }
     pub async fn observe(&mut self) -> Result<Reply> {
         self.run(&[]).await
