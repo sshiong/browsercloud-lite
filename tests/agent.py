@@ -36,7 +36,8 @@ go.onclick=()=>{
 };
 other.onclick=()=>document.title="wrong";
 </script>""" + b"".join(
-    f"<button>Option {min(i, 46)}</button>".encode() for i in range(48)
+    f"<button>Option {min(i, 46)}</button>".encode()
+    for i in range(int(os.getenv("BENCH_OPTIONS", "48")))
 )
 
 

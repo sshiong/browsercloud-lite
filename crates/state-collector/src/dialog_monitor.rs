@@ -243,7 +243,7 @@ async fn observe(
                     .as_bytes(),
                 );
                 let dialog = NativeDialog {
-                    dialog_id: format!("dlg_{}", hex::encode(&digest[..10])),
+                    dialog_id: format!("dlg_{}", super::hex_encode(&digest[..10])),
                     tab_id: tab_id.clone(),
                     dialog_type,
                     message,
@@ -365,10 +365,4 @@ fn bounded_optional_text(value: &str) -> anyhow::Result<String> {
         "CDP Native Dialog text is invalid"
     );
     Ok(value.to_owned())
-}
-
-mod hex {
-    pub fn encode(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
 }

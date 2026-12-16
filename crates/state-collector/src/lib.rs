@@ -3755,10 +3755,11 @@ impl CdpStateCollector {
     }
 
     fn target_ref(target_revision: u64, path: &str) -> String {
-        format!(
-            "target:{target_revision}:{}",
-            &hex_sha256(path.as_bytes())[..16]
-        )
+        use std::fmt::Write;
+        let mut out = String::with_capacity(44);
+        write!(out, "target:{target_revision}:").unwrap();
+        append_hex(&mut out, &Sha256::digest(path.as_bytes())[..8]);
+        out
     }
 
     fn element_id(target: &EvaluatedTarget) -> String {
@@ -3766,21 +3767,29 @@ impl CdpStateCollector {
         // silently carry the old action to a different role/name/control at that same path.
         // Exclude mutable values/focus/check state so normal form micro-actions stay bound.
         // Sensitive names/values never participate, including low-entropy password/OTP hashes.
-        let identity = serde_json::json!([
-            target.document_identity,
-            target.path,
-            target.frame_id,
-            target.role,
-            target.control_type,
+        Self::identity_digest(&(
+            &target.document_identity,
+            &target.path,
+            &target.frame_id,
+            &target.role,
+            &target.control_type,
             target.sensitive,
-            target.semantic_context_hash,
+            &target.semantic_context_hash,
             if target.sensitive {
                 None
             } else {
                 target.name.as_ref()
             },
-        ]);
-        format!("e{}", &hex_sha256(identity.to_string().as_bytes())[..24])
+        ))
+    }
+
+    // Tuples serialize as the same JSON arrays without a cloned Value tree.
+    fn identity_digest(identity: &impl Serialize) -> String {
+        let bytes = serde_json::to_vec(identity).expect("primitive identity fields");
+        let mut id = String::with_capacity(25);
+        id.push('e');
+        append_hex(&mut id, &Sha256::digest(bytes)[..12]);
+        id
     }
 
     fn seal_semantic_context(target: &mut EvaluatedTarget) {
@@ -3914,8 +3923,7 @@ impl CdpStateCollector {
     }
 
     fn scoped_element_id(evaluated: &EvaluatedTarget, page_url: &str, tab_id: &str) -> String {
-        let scope = serde_json::json!([Self::element_id(evaluated), page_url, tab_id]);
-        format!("e{}", &hex_sha256(scope.to_string().as_bytes())[..24])
+        Self::identity_digest(&(Self::element_id(evaluated), page_url, tab_id))
     }
 
     fn seal_opaque_frames(page: &mut EvaluatedPageState, active_tab_id: &str) {
@@ -3943,32 +3951,32 @@ impl CdpStateCollector {
             .targets
             .iter()
             .map(|target| {
-                serde_json::json!([
-                    target.path,
-                    target.role,
-                    target.name,
-                    target.semantic_context_hash,
-                    target.value,
-                    target.control_type,
-                    target.enabled,
-                    target.sensitive,
-                    target.checked,
-                    target.selected,
-                    target.interactive,
-                    target.frame_id
-                ])
+                (
+                    &target.path,
+                    &target.role,
+                    &target.name,
+                    &target.semantic_context_hash,
+                    &target.value,
+                    &target.control_type,
+                    &target.enabled,
+                    &target.sensitive,
+                    &target.checked,
+                    &target.selected,
+                    &target.interactive,
+                    &target.frame_id,
+                )
             })
             .collect::<Vec<_>>();
         let opaque_boundaries = page
             .opaque_frames
             .iter()
             .map(|frame| {
-                serde_json::json!([
-                    frame.path,
-                    frame.parent_frame_id,
-                    frame.origin,
-                    frame.boundary_reason
-                ])
+                (
+                    &frame.path,
+                    &frame.parent_frame_id,
+                    &frame.origin,
+                    &frame.boundary_reason,
+                )
             })
             .collect::<Vec<_>>();
         Ok((
@@ -4790,10 +4798,21 @@ impl BrowserStateCollector for CdpStateCollector {
 }
 
 fn hex_sha256(value: &[u8]) -> String {
-    Sha256::digest(value)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_encode(&Sha256::digest(value))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
+    append_hex(&mut result, bytes);
+    result
+}
+
+fn append_hex(out: &mut String, bytes: &[u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 15) as usize] as char);
+    }
 }
 
 async fn next_cdp_response<S>(
@@ -5928,6 +5947,54 @@ mod tests {
             "bounds": {"x": 0, "y": 0, "width": 100, "height": 40}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn snapshot_identity_compatibility() {
+        let mut page: EvaluatedPageState =
+            serde_json::from_str(r#"{"url":"about:blank","title":"test"}"#).unwrap();
+        let target = semantic_test_target();
+        page.targets = (0..500)
+            .map(|i| {
+                let mut t = target.clone();
+                t.path = format!("button:{i}");
+                t.sensitive = i % 3 == 0;
+                t.name = Some(format!("保存 {i}"));
+                t
+            })
+            .collect();
+        let sample = || {
+            for t in &page.targets {
+                std::hint::black_box(CdpStateCollector::element_id(t));
+                std::hint::black_box(CdpStateCollector::target_ref(17, &t.path));
+            }
+            CdpStateCollector::stability_fingerprints(&page, "tab")
+                .unwrap()
+                .0
+        };
+        // Golden values from 153564e, including Unicode names and sensitive controls.
+        assert_eq!(
+            sample(),
+            "63928db0e1f110dcf95e63ae5faf152cb8130365ce2f654b946601ee950b5bdf"
+        );
+        assert_eq!(
+            CdpStateCollector::element_id(&page.targets[1]),
+            "e5fd7ade23c7ae92f4773cd60"
+        );
+        assert_eq!(
+            CdpStateCollector::target_ref(17, &page.targets[1].path),
+            "target:17:8e9fe462a078bc48"
+        );
+        if std::env::var_os("LITE_MEASURE_IDENTITY").is_some() {
+            let mut times = Vec::new();
+            for _ in 0..201 {
+                let begin = std::time::Instant::now();
+                std::hint::black_box(sample());
+                times.push(begin.elapsed());
+            }
+            times.sort();
+            println!("500 targets p50 {:?}, p95 {:?}", times[100], times[190]);
+        }
     }
 
     #[test]

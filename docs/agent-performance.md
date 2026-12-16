@@ -30,3 +30,24 @@ SAMPLES=30 python3 tests/agent.py
 ```
 
 SDK 用法见 [Rust SDK 手册](../sdk/rust/README.md)。
+
+## 2026-12-16 元素标识与稳定性指纹
+
+macOS arm64 release，基线 153564e，同一 Chromium Headless Shell（Playwright build 1234）和本机 HTTP 长连接。旧程序直接启动 Shell 遇到 CDP 无页面，比较时用临时启动脚本补 about:blank。新版直接使用可执行文件。标准 Chromium 启动参数不变。每轮含 45 ms 页面等待，未测跨国网络或模型推理。
+
+| 测量项 | 基线 | 本轮 |
+|---|---:|---:|
+| 服务二进制，字节 | 8,004,112 | 7,939,600 |
+| 52 控件 turn P50 / P95，ms | 78.68 / 84.88 | 76.31 / 83.35 |
+| 52 控件 turn 服务 CPU，ms | 9.25 | 7.25 |
+| 52 控件三请求 P50 / P95，ms | 92.02 / 94.42 | 92.28 / 95.59 |
+| 192 控件 turn P50 / P95，ms | 111.70 / 121.62 | 100.75 / 109.77 |
+| 192 控件 turn 服务 CPU，ms | 24.0 | 17.5 |
+| 192 控件 turn 后服务 RSS，KiB | 18,368 | 17,856 |
+| 192 控件三请求 P50 / P95，ms | 141.45 / 148.70 | 133.93 / 145.69 |
+
+运行 tests/agent.py，52 控件按新旧旧新各 20 次取两组统计量均值。192 控件用 BENCH_OPTIONS=188 PERF_ONLY=1，每版各 20 次。CPU 取服务进程累计时间差，不含浏览器。小页面三请求路径略慢，空闲 RSS 有几十 KiB 波动。52 控件 SDK 返回中位数均为 94 字节。
+
+LITE_MEASURE_IDENTITY=1 cargo test --release -p state-collector snapshot_identity_compatibility -- --nocapture 用 500 个合成元素测 ID、引用和 DOM 指纹，201 次 P50 从 3.144 ms 降至 1.058 ms。直接编码摘要并借用 JSON 字段，旧版输出作为回归断言。真实页面 500 控件时两版均触发 200 候选截断，按名称定位返回 LOCATOR_SNAPSHOT_INCOMPLETE，保留歧义保护。
+
+本机 tests/remote.py 经双进程 TLS，20 次点击到画面更新中位数 17.33 ms，最大 96.71 ms。接管交还、慢观看者、拖动保护和 tests/replay.py 并发及重启幂等检查通过。

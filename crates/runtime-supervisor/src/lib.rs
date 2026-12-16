@@ -1354,6 +1354,14 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
             // Headed Lite uses the operator's existing desktop or Xvfb DISPLAY.
             if std::env::var("LITE_HEADED").as_deref() != Ok("true") {
                 command.arg("--headless=new");
+                // Standalone headless shell may expose CDP with no initial page.
+                // Leave regular Chromium's profile and tab restoration untouched.
+                if matches!(
+                    self.chromium_binary.file_name().and_then(|n| n.to_str()),
+                    Some("chrome-headless-shell" | "headless_shell" | "chromium-headless-shell")
+                ) {
+                    command.arg("about:blank");
+                }
             }
         } else {
             command.env("DISPLAY", &spec.display);

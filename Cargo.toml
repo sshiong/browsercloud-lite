@@ -44,3 +44,13 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Favor size for log-filter parsing, outside the CDP request path.
+[profile.release.package.regex-automata]
+opt-level = "z"
+
+[profile.release.package.regex-syntax]
+opt-level = "z"
+
+[profile.release.package.tracing-subscriber]
+opt-level = "z"
