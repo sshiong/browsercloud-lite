@@ -134,6 +134,7 @@ dialog::backdrop{background:#070a0ee8}
   </select>
   <select id="fps" title="帧率预设" aria-label="帧率预设">
     <option value="">自动 60</option>
+    <option value="60">60 fps</option>
     <option value="30">30 fps</option>
     <option value="15">15 fps</option>
     <option value="10">10 fps</option>
@@ -316,7 +317,15 @@ async function createBrowser(){
 $('create').onclick=createBrowser
 $('empty-create').onclick=createBrowser
 
+function resetPointer(){
+  queuedMove=queuedWheel=null
+  clearTimeout(moveTimer); clearTimeout(wheelTimer)
+  moveTimer=wheelTimer=0
+  isDown=dblClick=false; dragBtn=null
+}
 function clearFrame(){
+  resetPointer()
+  lastResize=null
   frameEpoch++; pendingBlob=null; drawable=false
   canvas.hidden=true; $('overlay').hidden=false
   ctx.clearRect(0,0,canvas.width,canvas.height)
@@ -363,10 +372,12 @@ async function renderFrame(blob){
     if(epoch===frameEpoch && ws===socket){
       const resized=canvas.width!==bmp.width||canvas.height!==bmp.height
       if(resized){canvas.width=bmp.width; canvas.height=bmp.height}
-      if(resized||!drawable)$('dim').textContent=bmp.width+'×'+bmp.height
+      const first=!drawable
+      if(resized||first)$('dim').textContent=bmp.width+'×'+bmp.height
       ctx.drawImage(bmp,0,0)
       canvas.hidden=false; $('overlay').hidden=true; drawable=true
-      applyZoom()
+      if(resized||first)applyZoom()
+      if(first&&held)syncViewport()
       const now=performance.now()
       fpsStamps.push(now)
       while(fpsStamps.length && now-fpsStamps[0]>1000)fpsStamps.shift()
@@ -375,7 +386,8 @@ async function renderFrame(blob){
     bmp.close()
   }catch{}finally{
     decoding=false
-    if(pendingBlob && epoch===frameEpoch && ws===socket){
+    // clearFrame drops stale blobs. A new tab may already have its only frame queued.
+    if(pendingBlob){
       const next=pendingBlob; pendingBlob=null; renderFrame(next)
     }
   }
@@ -439,6 +451,7 @@ function select(id){
     }else if(held!==msg.control||(msg.occupied!==undefined&&occupied!==msg.occupied)){
       held=msg.control; occupied=msg.occupied??held; render()
     }
+    if(!held)resetPointer()
     if(!msg.ok){
       error(ERRS[msg.error]||'操作未确认，请核对页面')
       if(msg.error==='STALE_TAB')send('tabs')
@@ -454,11 +467,11 @@ function send(op,data={}){
     const timer=setTimeout(()=>ws.close(),16000)
     pending.set(id,msg=>{
       clearTimeout(timer); pending.delete(id)
-      if(op!=='tabs'&&op!=='stream'){
+      if(msg?.ok&&['move','wheel','click','down','up','key_down','key_up','text'].includes(op)){
         const rtt=performance.now()-t0
         $('rtt').textContent=Math.round(rtt)+' ms'
         rttEma=rttEma?rttEma*0.7+rtt*0.3:rtt
-        if($('qual').value==='auto'&&socket?.readyState===1){
+        if($('qual').value==='auto'&&ws===socket&&ws.readyState===1){
           const target=autoQual===70?(rttEma>=155?38:rttEma>=75?52:70):autoQual===52?(rttEma>=155?38:rttEma<45?70:52):(rttEma<45?70:rttEma<125?52:38)
           if(target!==autoQual){autoQual=target;send('stream',{quality:target})}
         }
@@ -481,7 +494,7 @@ async function action(op,data){
   waiting=false; render()
   if(reply?.ok){
     if(op==='open_tab'){addr.focus();addr.select()}
-    if(op==='takeover')syncViewport(false)
+    if(held)syncViewport(false)
     if(['navigate','history','release','takeover'].includes(op))inspectSoon()
   }
 }
@@ -498,7 +511,8 @@ function syncViewport(force=false){
   if(!force&&lastResize&&lastResize.w===vp.width&&lastResize.h===vp.height)return
   if(Math.abs(canvas.width-vp.width)<=4&&Math.abs(canvas.height-vp.height)<=4)return
   lastResize={w:vp.width,h:vp.height}
-  send('resize',vp)
+  const request=lastResize
+  send('resize',vp).then(r=>{if(!r?.ok&&lastResize===request)lastResize=null})
 }
 $('vp').onchange=()=>{if(canInput())syncViewport(true)}
 if(typeof ResizeObserver==='function'){
@@ -519,7 +533,7 @@ $('fps').onchange=()=>{if(socket?.readyState===1)send('stream',{fps:Number($('fp
 $('qual').onchange=()=>{
   if(socket?.readyState!==1)return
   const q=$('qual').value
-  if(q==='auto'){autoQual=70;send('stream',{quality:rttEma>=140?38:rttEma>=60?52:70})}
+  if(q==='auto'){autoQual=rttEma>=140?38:rttEma>=60?52:70;send('stream',{quality:autoQual})}
   else send('stream',{quality:Number(q)})
 }
 $('reconnect').onclick=()=>{if(sid){retryMs=400;select(sid)}}
@@ -548,8 +562,8 @@ function flushMove(){
   if(moveInFlight>=2||!queuedMove||!canInput()){return}
   if(moveTimer)return
   const pt=queuedMove, ws=socket, tab=selected; queuedMove=null; moveInFlight++
-  send('move',pt).finally(()=>{moveInFlight=Math.max(0,moveInFlight-1);if(ws===socket&&tab===selected)flushMove()})
-  moveTimer=setTimeout(()=>{moveTimer=0;if(ws===socket&&tab===selected)flushMove()},33)
+  send('move',pt).finally(()=>{if(ws!==socket)return;moveInFlight=Math.max(0,moveInFlight-1);if(ws===socket&&tab===selected)flushMove()})
+  moveTimer=setTimeout(()=>{moveTimer=0;if(ws===socket&&tab===selected)flushMove()},rttEma<40?16:33)
 }
 function flushWheel(){
   if(wheelInFlight>=2||!queuedWheel||!canInput()){return}
@@ -558,8 +572,8 @@ function flushWheel(){
   if(!d.dx&&!d.dy)return
   wheelInFlight++
   send('wheel',{dx:Math.max(-2000,Math.min(2000,d.dx)),dy:Math.max(-2000,Math.min(2000,d.dy))})
-    .finally(()=>{wheelInFlight=Math.max(0,wheelInFlight-1);if(ws===socket&&tab===selected)flushWheel()})
-  wheelTimer=setTimeout(()=>{wheelTimer=0;if(ws===socket&&tab===selected)flushWheel()},33)
+    .finally(()=>{if(ws!==socket)return;wheelInFlight=Math.max(0,wheelInFlight-1);if(ws===socket&&tab===selected)flushWheel()})
+  wheelTimer=setTimeout(()=>{wheelTimer=0;if(ws===socket&&tab===selected)flushWheel()},rttEma<40?16:33)
 }
 function placeIme(e){
   const r=stage.getBoundingClientRect()
@@ -661,6 +675,7 @@ function finishPointer(e){
   isDown=false
   if(!canInput())return
   const pt=e?mapPoint(e):null
+  queuedMove=null
   send('up',pt?{button:btn,...pt}:{button:btn})
   inspectSoon()
 }
@@ -700,10 +715,10 @@ window.addEventListener('keydown',e=>{
 async function sendChunks(text){
   const norm=text.replace(/\r\n?/g,'\n')
   if(!norm)return
-  const cps=Array.from(norm)
+  const cps=Array.from(norm), ws=socket, epoch=frameEpoch
   for(let i=0;i<cps.length;i+=2000){
-    if(!canInput())break
-    await send('text',{text:cps.slice(i,i+2000).join('')})
+    if(!canInput()||ws!==socket||epoch!==frameEpoch)break
+    if(!(await send('text',{text:cps.slice(i,i+2000).join('')}))?.ok)break
   }
 }
 ime.oncompositionstart=()=>{composing=true}

@@ -631,6 +631,15 @@ async fn screen(
     if let Some(fps) = options.fps {
         url.push_str(&format!("&fps={fps}"));
     }
+    if let Some(q) = options.quality {
+        url.push_str(&format!("&quality={q}"));
+    }
+    if let Some(w) = options.max_width {
+        url.push_str(&format!("&max_width={w}"));
+    }
+    if let Some(h) = options.max_height {
+        url.push_str(&format!("&max_height={h}"));
+    }
     let Ok(mut request) = url.into_client_request() else {
         return StatusCode::BAD_REQUEST.into_response();
     };

@@ -395,8 +395,13 @@ fn subscribe(
     live: &mut LiveSessionState,
     url: &str,
     options: &Options,
-) -> (watch::Receiver<Latest>, watch::Sender<StreamConfig>) {
-    if let Some(feed) = live.screen.as_ref().filter(|f| f.url == url) {
+) -> Option<(watch::Receiver<Latest>, watch::Sender<StreamConfig>)> {
+    // A scaled viewer must never change the coordinate space of another viewer.
+    live.screens.retain(|f| f.sender.strong_count() > 0);
+    if let Some(feed) = live.screens.iter().find(|f| {
+        let cfg = f.cfg.borrow();
+        f.url == url && cfg.max_width == options.max_width && cfg.max_height == options.max_height
+    }) {
         if let Some(tx) = feed.sender.upgrade().filter(|tx| tx.receiver_count() > 0) {
             if let Some(q) = options.quality {
                 feed.cfg.send_if_modified(|c| {
@@ -412,14 +417,31 @@ fn subscribe(
             if rx.borrow().is_some() {
                 rx.mark_changed();
             }
-            return (rx, feed.cfg.clone());
+            return Some((rx, feed.cfg.clone()));
         }
+    }
+    // Reserve the native feed for interactive clients even if all scaled
+    // slots are occupied. Never silently substitute another coordinate space.
+    if (options.max_width.is_some() || options.max_height.is_some())
+        && live
+            .screens
+            .iter()
+            .filter(|f| {
+                let cfg = f.cfg.borrow();
+                f.url == url
+                    && (cfg.max_width.is_some() || cfg.max_height.is_some())
+                    && f.sender.upgrade().is_some_and(|tx| tx.receiver_count() > 0)
+            })
+            .count()
+            >= 2
+    {
+        return None;
     }
     let init_cfg = options.stream_config();
     let (cfg_tx, cfg_rx) = watch::channel(init_cfg);
     let (tx, rx) = watch::channel(None);
     let tx = Arc::new(tx);
-    live.screen = Some(Feed {
+    live.screens.push(Feed {
         url: url.into(),
         sender: Arc::downgrade(&tx),
         cfg: cfg_tx.clone(),
@@ -430,7 +452,7 @@ fn subscribe(
             tracing::debug!(error = %err, "screencast capture ended");
         }
     });
-    (rx, cfg_tx)
+    Some((rx, cfg_tx))
 }
 
 #[derive(Deserialize)]
@@ -471,20 +493,19 @@ async fn capture(
         let msg = tokio::select! {
             _=tx.closed()=>break,
             changed=cfg_rx.changed()=>{
-                if changed.is_ok() {
-                    let cfg = *cfg_rx.borrow_and_update();
-                    id += 1;
-                    cdp.send(Wire::Text(
-                        json!({"id":id,"method":"Page.stopScreencast"}).to_string(),
-                    ))
-                    .await?;
-                    id += 1;
-                    cdp.send(Wire::Text(
-                        json!({"id":id,"method":"Page.startScreencast","params":cfg.start_params()})
-                            .to_string(),
-                    ))
-                    .await?;
-                }
+                if changed.is_err(){break;}
+                let cfg = *cfg_rx.borrow_and_update();
+                id += 1;
+                cdp.send(Wire::Text(
+                    json!({"id":id,"method":"Page.stopScreencast"}).to_string(),
+                ))
+                .await?;
+                id += 1;
+                cdp.send(Wire::Text(
+                    json!({"id":id,"method":"Page.startScreencast","params":cfg.start_params()})
+                        .to_string(),
+                ))
+                .await?;
                 continue;
             }
             msg=cdp.next()=>msg,
@@ -543,7 +564,7 @@ async fn write_view(
     let mut ended = false;
     let mut deadline = next;
     loop {
-        let (out, is_frame) = tokio::select! {
+        let out = tokio::select! {
             biased;
             cmd=replies.recv()=>{
                 let cmd=cmd.context("DISCONNECTED")?;
@@ -562,15 +583,18 @@ async fn write_view(
                     if now>=boost_until {next=now;}
                     boost_until=now+Duration::from_millis(1500);
                 }
-                (cmd.msg, false)
+                cmd.msg
             },
             _=tokio::time::sleep_until(next),if pending=>{
                 pending=false;
                 let now=tokio::time::Instant::now();
                 let fps=options.fps.unwrap_or(if now<boost_until {60}else{20});
-                next=now+Duration::from_secs_f64(1./fps as f64);
+                // Anchor to the previous deadline so timer rounding does not
+                // accumulate. Skip missed slots instead of bursting after stalls.
+                let period=Duration::from_secs_f64(1./fps as f64);
+                next=if now-next>Duration::from_millis(2){now+period}else{next+period};
                 let frame=frames.borrow_and_update().clone().context("FRAME_MISSING")?;
-                (frame.message(options.format=="jpeg")?, true)
+                frame.message(options.format=="jpeg")?
             }
             _=tokio::time::sleep_until(deadline),if ended=>bail!("CAPTURE_ENDED"),
             changed=frames.changed(),if !pending && !ended=>{
@@ -579,14 +603,9 @@ async fn write_view(
                 continue;
             }
         };
-        let send_start = Instant::now();
+        // A blocked write already consumes the frame budget. The watch
+        // channel retains only the newest frame while the transport drains.
         timeout(Duration::from_millis(500), sink.send(out)).await??;
-        if is_frame {
-            let send_dt = send_start.elapsed();
-            if send_dt >= Duration::from_millis(25) {
-                next = next.max(tokio::time::Instant::now() + send_dt);
-            }
-        }
     }
 }
 
@@ -612,7 +631,9 @@ pub(crate) async fn upgrade(
     let (control, human, input, frames, mut feed_cfg, changes) =
         match rt.live.lock().await.get_mut(&id) {
             Some(s) => {
-                let (frames, feed_cfg) = subscribe(s, &url, &options);
+                let Some((frames, feed_cfg)) = subscribe(s, &url, &options) else {
+                    return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+                };
                 (
                     s.control.clone(),
                     s.human.clone(),
@@ -631,6 +652,7 @@ pub(crate) async fn upgrade(
         // Finish in-flight input before releasing ownership, even if the
         // outgoing socket stalls while a key-down acknowledgement is pending.
         let writer = tokio::spawn(write_view(sink, frames, replies, options.clone()));
+        let mut options = options;
         let mut permit = None;
         let read = async {
             let mut tick = tokio::time::interval_at(
@@ -747,7 +769,8 @@ pub(crate) async fn upgrade(
                                 live.get_mut(&id).context("SESSION_NOT_RUNNING")?,
                                 &url,
                                 &options,
-                            );
+                            )
+                            .context("SCREEN_SIZE_LIMIT")?;
                             feed_cfg = cfg.clone();
                             swap = Some((rx, cfg));
                         }
@@ -776,6 +799,7 @@ pub(crate) async fn upgrade(
                             && quality.is_none_or(|q| (20..=95).contains(&q));
                         if valid {
                             if let Some(q) = quality {
+                                options.quality = Some(q);
                                 feed_cfg.send_if_modified(|c| {
                                     if c.quality != q {
                                         c.quality = q;
@@ -797,7 +821,7 @@ pub(crate) async fn upgrade(
                             msg: Message::Text(reply.to_string()),
                             interactive: false,
                             swap: None,
-                            fps: valid.then_some(fps.map(|f| (f > 0).then_some(f))).flatten(),
+                            fps: fps.filter(|_| valid).map(|f| (f > 0).then_some(f)),
                         })?;
                         continue;
                     }
@@ -807,6 +831,14 @@ pub(crate) async fn upgrade(
                             if let Some(n) = seq {
                                 reply["seq"] = json!(n);
                             }
+                            tx.try_send(WriteCmd::reply(Message::Text(reply.to_string()), false))?;
+                            continue;
+                        }
+                        if watching
+                            && (expected.as_ref() != current_tab_id.as_ref()
+                                || rt.collector.active_page_websocket(&id).await? != url)
+                        {
+                            let reply = json!({"ok":false,"control":true,"occupied":true,"seq":seq,"error":"STALE_TAB"});
                             tx.try_send(WriteCmd::reply(Message::Text(reply.to_string()), false))?;
                             continue;
                         }

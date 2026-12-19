@@ -294,7 +294,7 @@ struct WarmInstance {
 }
 
 struct LiveSessionState {
-    screen: Option<screen::Feed>,
+    screens: Vec<screen::Feed>,
     files: Arc<files::Transfers>,
     control: Arc<Mutex<()>>,
     human: tokio::sync::watch::Sender<bool>,
@@ -1332,7 +1332,7 @@ impl LiteRuntime {
                 live.insert(
                     record.session_id.clone(),
                     LiveSessionState {
-                        screen: None,
+                        screens: Vec::new(),
                         files,
                         control: Default::default(),
                         human: tokio::sync::watch::channel(false).0,

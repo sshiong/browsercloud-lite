@@ -112,6 +112,7 @@ async def test(c):
         opened = round(1000 * (time.monotonic() - start), 1)
         c.wait(a, "two-shared")
         await send(x, "switch_tab", t2, "TAB_ACTION_FAILED", tab_id=t3)
+        await send(x, "resize", t1, "STALE_TAB", width=500, height=360)
         await send(x, "click", t1, "STALE_TAB", x=40, y=30)
         await send(x, "click", t2, x=40, y=30)
         await send(y, "click", t3, x=40, y=30)

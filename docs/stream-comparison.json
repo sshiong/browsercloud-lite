@@ -1,0 +1,221 @@
+{
+  "environment": "macOS arm64 release, non-root Chromium headless shell 1234, local TLS A/B, no public WAN or headed measurements",
+  "metric": "remote.py median of three runs. stream.py LIMIT_LINK=1 downstream capped at 16 Mbps, five post-handshake first JPEG samples per query. Baseline ignored quality and size in relay.",
+  "baseline_1e8ef2f": {
+    "remote": {
+      "pixel_ms": 17.33,
+      "ack_ms": 1.62,
+      "fps": 54.8,
+      "runs": [
+        {
+          "fps": 55.7,
+          "pixel_ms": {
+            "median": 17.24,
+            "maximum": 73.49
+          },
+          "ack_ms": {
+            "median": 1.64,
+            "maximum": 70.74
+          },
+          "clicks": 20
+        },
+        {
+          "fps": 53.9,
+          "pixel_ms": {
+            "median": 17.49,
+            "maximum": 34.7
+          },
+          "ack_ms": {
+            "median": 1.62,
+            "maximum": 14.54
+          },
+          "clicks": 20
+        },
+        {
+          "fps": 54.8,
+          "pixel_ms": {
+            "median": 17.33,
+            "maximum": 37.53
+          },
+          "ack_ms": {
+            "median": 1.58,
+            "maximum": 15.35
+          },
+          "clicks": 20
+        }
+      ]
+    },
+    "texture": {
+      "initial": {
+        "fps": 54.4,
+        "bytes": 117284.0,
+        "size": [
+          800,
+          600
+        ]
+      },
+      "full": {
+        "fps": 54.9,
+        "bytes": 117285,
+        "size": [
+          800,
+          600
+        ]
+      },
+      "scaled": {
+        "fps": 55.1,
+        "bytes": 117285,
+        "size": [
+          800,
+          600
+        ]
+      }
+    },
+    "limited": [
+      {
+        "query": "&quality=40",
+        "first_jpeg_ms": [
+          112.24,
+          96.18,
+          96.97,
+          97.25,
+          92.0
+        ],
+        "median": 96.97,
+        "bytes": 119248
+      },
+      {
+        "query": "&quality=40&max_width=480&max_height=360",
+        "first_jpeg_ms": [
+          98.33,
+          88.88,
+          88.95,
+          89.52,
+          93.81
+        ],
+        "median": 89.52,
+        "bytes": 119161
+      }
+    ]
+  },
+  "updated": {
+    "remote": {
+      "pixel_ms": 16.8,
+      "ack_ms": 1.86,
+      "fps": 57.7,
+      "runs": [
+        {
+          "fps": 56.8,
+          "pixel_ms": {
+            "median": 17.43,
+            "maximum": 38.14
+          },
+          "ack_ms": {
+            "median": 1.86,
+            "maximum": 17.98
+          },
+          "clicks": 20
+        },
+        {
+          "fps": 57.7,
+          "pixel_ms": {
+            "median": 16.8,
+            "maximum": 34.95
+          },
+          "ack_ms": {
+            "median": 1.56,
+            "maximum": 13.89
+          },
+          "clicks": 20
+        },
+        {
+          "fps": 57.7,
+          "pixel_ms": {
+            "median": 16.66,
+            "maximum": 35.19
+          },
+          "ack_ms": {
+            "median": 1.9,
+            "maximum": 11.82
+          },
+          "clicks": 20
+        }
+      ]
+    },
+    "texture": {
+      "initial": {
+        "fps": 59.3,
+        "bytes": 119182,
+        "size": [
+          800,
+          600
+        ]
+      },
+      "full": {
+        "fps": 59.7,
+        "bytes": 119177.5,
+        "size": [
+          800,
+          600
+        ]
+      },
+      "scaled": {
+        "fps": 59.6,
+        "bytes": 33109.5,
+        "size": [
+          480,
+          360
+        ]
+      }
+    },
+    "limited": [
+      {
+        "query": "&quality=40",
+        "first_jpeg_ms": [
+          64.51,
+          62.33,
+          64.38,
+          58.93,
+          58.14
+        ],
+        "median": 62.33,
+        "bytes": 77830
+      },
+      {
+        "query": "&quality=40&max_width=480&max_height=360",
+        "first_jpeg_ms": [
+          41.34,
+          42.83,
+          41.57,
+          38.75,
+          34.54
+        ],
+        "median": 41.34,
+        "bytes": 33117
+      }
+    ],
+    "tabs": {
+      "sessions": 2,
+      "tabs": [
+        2,
+        1
+      ],
+      "shared": true,
+      "isolated": true,
+      "stale_rejected": true,
+      "history": true,
+      "agent_push": true,
+      "open_ms": 59.9,
+      "switch_frame_ms": [
+        15.1,
+        7.9,
+        7.9,
+        7.8,
+        7.5,
+        6.7,
+        7.1,
+        7.4
+      ]
+    }
+  }
+}

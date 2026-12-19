@@ -1380,7 +1380,11 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
 
         if spec.display.is_empty() {
             // Headed Lite uses the operator's existing desktop or Xvfb DISPLAY.
-            if std::env::var("LITE_HEADED").as_deref() != Ok("true") {
+            if std::env::var("LITE_HEADED").as_deref() == Ok("true") {
+                // Keep the foreground tab rendering when another window covers
+                // the remote desktop. Leave hidden-tab timers and vsync intact.
+                command.arg("--disable-backgrounding-occluded-windows");
+            } else {
                 command.arg("--headless=new");
                 // Standalone headless shell may expose CDP with no initial page.
                 // Leave regular Chromium's profile and tab restoration untouched.

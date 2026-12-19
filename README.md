@@ -14,7 +14,7 @@
 
 使用独立的 chrome-headless-shell、chromium-headless-shell 或 headless_shell 时，默认无界面启动会显式打开 about:blank 作为初始 CDP 页面。
 
-默认 headless，LITE_HEADED=true 使用本机桌面或已启动的 Xvfb DISPLAY。管理员 GET /screen 升级 WebSocket。默认画面为 JSON jpeg（base64）和 CDP metadata，使用原视口 CSS 坐标。观看上限 20 fps，控制者操作后 500 ms 内上限 60 fps。可用 `?format=jpeg&fps=10` 固定限速并接收二进制 JPEG。静止页面不保证持续有帧。详见[远程观看和输入协议](docs/remote.md)。客户端须处理 ping。写阻塞 500 ms、心跳超时或断开时结束。旧客户端未订阅 tabs 时，跨标签切换仍需重连。页面切换后请重连。画面可能含敏感内容。
+默认 headless，LITE_HEADED=true 使用本机桌面或已启动的 Xvfb DISPLAY。管理员 GET /screen 升级 WebSocket。默认画面为 JSON jpeg（base64）和 CDP metadata，使用原视口 CSS 坐标。观看上限 20 fps，自动模式下控制者操作后 1500 ms 内上限 60 fps。可用 `?format=jpeg&fps=10` 固定限速并接收二进制 JPEG。静止页面不保证持续有帧。详见[远程观看和输入协议](docs/remote.md)。客户端须处理 ping。写阻塞 500 ms、心跳超时或断开时结束。旧客户端未订阅 tabs 时，跨标签切换仍需重连。画面可能含敏感内容。
 
 按顺序发送 {"op":"takeover"}、{"op":"move","x":30,"y":25}、{"op":"click"}、{"op":"release"}。也支持 down/up 携带 button，key_down/key_up 携带 key，text 携带 text，wheel 携带 dx、dy。每条回复 ok、control。接管及归还释放按键和按钮。控制期间代理动作或导航返回 409 CONTROL_BUSY，交还后调用者重试。原始 /cdp 可绕过文件和动作限制，仅在 LITE_TRUSTED_CDP=true 下允许可信管理员独占控制，使用后断开再接管。
 
