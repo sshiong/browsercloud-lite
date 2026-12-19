@@ -14,18 +14,17 @@ pub struct Locator {
 }
 impl Locator {
     pub(super) fn resolve(&self, state: &CurrentState) -> Result<String> {
-        ensure!(
-            !self.name.trim().is_empty() && !self.role.trim().is_empty(),
-            "LOCATOR_INVALID"
-        );
+        let role = self.role.trim();
+        let name = self.name.trim();
+        ensure!(!name.is_empty() && !role.is_empty(), "LOCATOR_INVALID");
         ensure!(
             state.quality == StateQuality::Complete,
             "LOCATOR_SNAPSHOT_INCOMPLETE"
         );
         let mut matches = state.targets.iter().filter(|t| {
             !t.sensitive
-                && t.role.eq_ignore_ascii_case(&self.role)
-                && t.name.as_deref() == Some(self.name.as_str())
+                && t.role.eq_ignore_ascii_case(role)
+                && t.name.as_deref().map(str::trim) == Some(name)
                 && (t.visible || t.visibility_reason.as_deref() == Some("OUTSIDE_VIEWPORT"))
         });
         let found = matches.next().context("LOCATOR_NOT_FOUND")?;
@@ -231,12 +230,23 @@ impl LiteRuntime {
             self.store.touch_session_activity(id, Some(&state.url))?;
             (vec![], state)
         } else {
+            let mut steps = params.steps;
+            for step in &mut steps {
+                if step.duration_ms.is_none()
+                    && matches!(
+                        step.action.to_ascii_lowercase().as_str(),
+                        "click" | "click_target" | "hover"
+                    )
+                {
+                    step.duration_ms = Some(0);
+                }
+            }
             let (outcomes, state, _, _) = self
                 .run_steps(
                     caller,
                     id,
                     ActBatchParams {
-                        steps: params.steps,
+                        steps,
                         stop_on_error: true,
                         max_duration_ms: params.max_duration_ms,
                     },
@@ -254,6 +264,11 @@ impl LiteRuntime {
             let code = match reason {
                 "target revision is stale"
                 | "target reference is stale, unknown, or not actionable" => "STALE_TARGET",
+                "target is occluded" => "TARGET_OCCLUDED",
+                "target is not enabled" => "TARGET_DISABLED",
+                "target is not visible" => "TARGET_HIDDEN",
+                "target is outside viewport" => "OUTSIDE_VIEWPORT",
+                "target bounds are not actionable" => "TARGET_NOT_ACTIONABLE",
                 s if !s.is_empty()
                     && s.len() <= 80
                     && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') =>

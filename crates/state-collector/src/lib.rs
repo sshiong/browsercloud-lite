@@ -45,13 +45,17 @@ pub struct InteractiveTarget {
     /// 角色
     pub role: String,
     /// 名称
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// 非敏感控件的当前值；敏感控件始终为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// DOM 控件类型（例如 text、submit、select-one）；敏感 OTP 输入只投影非值语义
     /// one-time-code，名称和值仍保持为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_type: Option<String>,
     /// 边界
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Bounds>,
     /// 是否启用
     pub enabled: bool,
@@ -61,7 +65,9 @@ pub struct InteractiveTarget {
     pub sensitive: bool,
     /// 当前焦点、选择和值状态。
     pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
     /// 是否属于结构化可交互集合。
     pub interactive: bool,
@@ -70,6 +76,7 @@ pub struct InteractiveTarget {
     /// 可见性细分，供 Agent 避免点击离屏或被遮挡目标。
     pub in_viewport: bool,
     pub occluded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility_reason: Option<String>,
 }
 
@@ -2146,14 +2153,14 @@ impl CdpStateCollector {
     // Cancellation, tab changes and CDP errors discard it with any pending replies.
     /// Cheap wake-up hint only. Never authorize an action or complete a wait
     /// from this sample. Cancellation drops the socket with any unread reply.
-    pub async fn title_hint(&self, id: &str) -> Option<String> {
+    pub async fn page_hint(&self, id: &str) -> Option<(String, String)> {
         let lock = self.collection_lock(id).await.ok()?;
         let _guard = lock.try_lock().ok()?;
         let (target, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
         tokio::time::timeout_at(
             deadline,
-            socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"document.title.slice(0,1024)","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())),
+            socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"[document.title.slice(0,1024),location.href]","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())),
         )
         .await
         .ok()?
@@ -2168,19 +2175,33 @@ impl CdpStateCollector {
             if v["id"] != 8 {
                 continue;
             }
-            let title = v
+            let val = v
                 .pointer_mut("/result/result/value")
                 .map(serde_json::Value::take);
             self.snapshot_pool
                 .lock()
                 .await
                 .insert(id.to_owned(), (target, socket));
-            return match title {
-                Some(serde_json::Value::String(t)) => Some(t),
+            return match val {
+                Some(serde_json::Value::Array(mut items)) if items.len() == 2 => {
+                    let url = match items.pop()? {
+                        serde_json::Value::String(u) => u,
+                        _ => return None,
+                    };
+                    let title = match items.pop()? {
+                        serde_json::Value::String(t) => t,
+                        _ => return None,
+                    };
+                    Some((title, url))
+                }
                 _ => None,
             };
         }
         None
+    }
+
+    pub async fn title_hint(&self, id: &str) -> Option<String> {
+        self.page_hint(id).await.map(|(t, _)| t)
     }
 
     async fn pooled_page(&self, id: &str, url: &str) -> anyhow::Result<EvaluatedPageState> {
@@ -2425,12 +2446,17 @@ impl CdpStateCollector {
                   current = current.parentElement || current.getRootNode?.()?.host || null;
                 }
                 if (!reason && (rect.width <= 0 || rect.height <= 0)) reason = 'ZERO_SIZE';
+                const round1 = (v) => Math.round(v * 10) / 10;
                 const global = {
-                  x: rect.x + frameOffsetX, y: rect.y + frameOffsetY,
-                  width: rect.width, height: rect.height
+                  x: round1(rect.x + frameOffsetX), y: round1(rect.y + frameOffsetY),
+                  width: round1(rect.width), height: round1(rect.height)
                 };
-                const inViewport = global.x + global.width > 0 && global.y + global.height > 0
-                  && global.x < window.innerWidth && global.y < window.innerHeight;
+                const cx = global.x + global.width / 2;
+                const cy = global.y + global.height / 2;
+                const inViewport = (global.width < window.innerWidth && global.height < window.innerHeight)
+                  ? (cx >= 1 && cx < window.innerWidth - 1 && cy >= 1 && cy < window.innerHeight - 1)
+                  : (global.x + global.width > 0 && global.y + global.height > 0
+                    && global.x < window.innerWidth && global.y < window.innerHeight);
                 if (!reason && !inViewport) reason = 'OUTSIDE_VIEWPORT';
                 let occluded = false;
                 if (!reason) {

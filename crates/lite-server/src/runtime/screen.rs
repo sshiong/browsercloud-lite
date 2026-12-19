@@ -82,9 +82,17 @@ enum Command {
     },
     Down {
         button: u8,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
     },
     Up {
         button: u8,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
     },
     Click {
         x: Option<i32>,
@@ -110,6 +118,12 @@ enum Command {
     Resize {
         width: u32,
         height: u32,
+    },
+    Stream {
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        quality: Option<u8>,
     },
 }
 
@@ -158,7 +172,50 @@ impl LiteRuntime {
     }
 }
 
-type Reply = (Message, bool, Option<watch::Receiver<Latest>>);
+struct WriteCmd {
+    msg: Message,
+    interactive: bool,
+    swap: Option<(watch::Receiver<Latest>, watch::Sender<StreamConfig>)>,
+    fps: Option<Option<u32>>,
+}
+impl WriteCmd {
+    fn reply(msg: Message, interactive: bool) -> Self {
+        Self {
+            msg,
+            interactive,
+            swap: None,
+            fps: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StreamConfig {
+    quality: u8,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+}
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            quality: 70,
+            max_width: None,
+            max_height: None,
+        }
+    }
+}
+impl StreamConfig {
+    fn start_params(self) -> Value {
+        let mut p = json!({"format":"jpeg","quality":self.quality,"everyNthFrame":1});
+        if let Some(w) = self.max_width {
+            p["maxWidth"] = json!(w);
+        }
+        if let Some(h) = self.max_height {
+            p["maxHeight"] = json!(h);
+        }
+        p
+    }
+}
 
 async fn dispatch(
     cmd: Command,
@@ -193,7 +250,8 @@ async fn dispatch(
         | Command::CloseTab { .. }
         | Command::History { .. }
         | Command::Navigate { .. }
-        | Command::Resize { .. } => unreachable!(),
+        | Command::Resize { .. }
+        | Command::Stream { .. } => unreachable!(),
         Command::Release => {
             input.release_all().await?;
             *permit = None;
@@ -205,16 +263,44 @@ async fn dispatch(
             );
             input.mouse_move(x, y, seq).await?
         }
-        Command::Down { button } => {
+        Command::Down { button, x, y } => {
             ensure!(
                 !ledger.pressed_buttons.contains(&button),
                 "BUTTON_ALREADY_DOWN"
             );
-            input.mouse_down(button, seq).await?
+            let moved = match (x, y) {
+                (Some(x), Some(y))
+                    if (x, y) == (ledger.pointer_x, ledger.pointer_y)
+                        && ledger.last_sequence > 0 =>
+                {
+                    0
+                }
+                (Some(x), Some(y)) if (0..16384).contains(&x) && (0..16384).contains(&y) => {
+                    input.mouse_move(x, y, seq).await?;
+                    1
+                }
+                (None, None) => 0,
+                _ => bail!("INVALID_POINT"),
+            };
+            input.mouse_down(button, seq + moved).await?
         }
-        Command::Up { button } => {
+        Command::Up { button, x, y } => {
             ensure!(ledger.pressed_buttons.contains(&button), "BUTTON_NOT_DOWN");
-            input.mouse_up(button, seq).await?
+            let moved = match (x, y) {
+                (Some(x), Some(y))
+                    if (x, y) == (ledger.pointer_x, ledger.pointer_y)
+                        && ledger.last_sequence > 0 =>
+                {
+                    0
+                }
+                (Some(x), Some(y)) if (0..16384).contains(&x) && (0..16384).contains(&y) => {
+                    input.mouse_move(x, y, seq).await?;
+                    1
+                }
+                (None, None) => 0,
+                _ => bail!("INVALID_POINT"),
+            };
+            input.mouse_up(button, seq + moved).await?
         }
         Command::Click {
             x,
@@ -249,11 +335,14 @@ async fn dispatch(
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Options {
     pub fps: Option<u32>,
     #[serde(default = "default_format")]
     pub format: String,
+    pub quality: Option<u8>,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
 }
 fn default_format() -> String {
     "json".into()
@@ -262,6 +351,16 @@ impl Options {
     pub fn valid(&self) -> bool {
         self.fps.is_none_or(|fps| (1..=60).contains(&fps))
             && matches!(self.format.as_str(), "jpeg" | "json")
+            && self.quality.is_none_or(|q| (20..=95).contains(&q))
+            && self.max_width.is_none_or(|w| (320..=3840).contains(&w))
+            && self.max_height.is_none_or(|h| (240..=2160).contains(&h))
+    }
+    fn stream_config(&self) -> StreamConfig {
+        StreamConfig {
+            quality: self.quality.unwrap_or(70),
+            max_width: self.max_width,
+            max_height: self.max_height,
+        }
     }
 }
 
@@ -290,30 +389,48 @@ type Latest = Option<Arc<Frame>>;
 pub(super) struct Feed {
     url: String,
     sender: std::sync::Weak<watch::Sender<Latest>>,
+    cfg: watch::Sender<StreamConfig>,
 }
-fn subscribe(live: &mut LiveSessionState, url: &str) -> watch::Receiver<Latest> {
+fn subscribe(
+    live: &mut LiveSessionState,
+    url: &str,
+    options: &Options,
+) -> (watch::Receiver<Latest>, watch::Sender<StreamConfig>) {
     if let Some(feed) = live.screen.as_ref().filter(|f| f.url == url) {
         if let Some(tx) = feed.sender.upgrade().filter(|tx| tx.receiver_count() > 0) {
+            if let Some(q) = options.quality {
+                feed.cfg.send_if_modified(|c| {
+                    if c.quality != q {
+                        c.quality = q;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
             let mut rx = tx.subscribe();
             if rx.borrow().is_some() {
                 rx.mark_changed();
             }
-            return rx;
+            return (rx, feed.cfg.clone());
         }
     }
+    let init_cfg = options.stream_config();
+    let (cfg_tx, cfg_rx) = watch::channel(init_cfg);
     let (tx, rx) = watch::channel(None);
     let tx = Arc::new(tx);
     live.screen = Some(Feed {
         url: url.into(),
         sender: Arc::downgrade(&tx),
+        cfg: cfg_tx.clone(),
     });
     let url = url.to_owned();
     tokio::spawn(async move {
-        if let Err(err) = capture(&url, tx).await {
+        if let Err(err) = capture(&url, tx, cfg_rx).await {
             tracing::debug!(error = %err, "screencast capture ended");
         }
     });
-    rx
+    (rx, cfg_tx)
 }
 
 #[derive(Deserialize)]
@@ -333,17 +450,43 @@ struct ScreencastParams {
     session_id: Option<i64>,
 }
 
-async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
+async fn capture(
+    url: &str,
+    tx: Arc<watch::Sender<Latest>>,
+    mut cfg_rx: watch::Receiver<StreamConfig>,
+) -> Result<()> {
     let (mut cdp, _) = timeout(
         Duration::from_secs(3),
         tokio_tungstenite::connect_async_with_config(url, None, true),
     )
     .await??;
-    cdp.send(Wire::Text(json!({"id":1,"method":"Page.startScreencast","params":{"format":"jpeg","quality":70,"everyNthFrame":1}}).to_string())).await?;
     let mut id = 1u64;
+    let init_cfg = *cfg_rx.borrow_and_update();
+    cdp.send(Wire::Text(
+        json!({"id":id,"method":"Page.startScreencast","params":init_cfg.start_params()})
+            .to_string(),
+    ))
+    .await?;
     loop {
         let msg = tokio::select! {
             _=tx.closed()=>break,
+            changed=cfg_rx.changed()=>{
+                if changed.is_ok() {
+                    let cfg = *cfg_rx.borrow_and_update();
+                    id += 1;
+                    cdp.send(Wire::Text(
+                        json!({"id":id,"method":"Page.stopScreencast"}).to_string(),
+                    ))
+                    .await?;
+                    id += 1;
+                    cdp.send(Wire::Text(
+                        json!({"id":id,"method":"Page.startScreencast","params":cfg.start_params()})
+                            .to_string(),
+                    ))
+                    .await?;
+                }
+                continue;
+            }
             msg=cdp.next()=>msg,
         };
         let s = match msg {
@@ -360,6 +503,14 @@ async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
             break;
         };
         id += 1;
+        // Ack before broadcasting so Chrome begins preparing the next frame immediately.
+        timeout(
+            Duration::from_secs(1),
+            cdp.send(Wire::Text(format!(
+                r#"{{"id":{id},"method":"Page.screencastFrameAck","params":{{"sessionId":{session_id}}}}}"#
+            ))),
+        )
+        .await??;
         let frame = Frame {
             data,
             metadata: v.params.metadata,
@@ -369,13 +520,6 @@ async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
         if tx.send(Some(Arc::new(frame))).is_err() {
             break;
         }
-        timeout(
-            Duration::from_secs(1),
-            cdp.send(Wire::Text(format!(
-                r#"{{"id":{id},"method":"Page.screencastFrameAck","params":{{"sessionId":{session_id}}}}}"#
-            ))),
-        )
-        .await??;
     }
     let _ = timeout(
         Duration::from_millis(500),
@@ -390,8 +534,8 @@ async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
 async fn write_view(
     mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
     mut frames: watch::Receiver<Latest>,
-    mut replies: mpsc::Receiver<Reply>,
-    options: Options,
+    mut replies: mpsc::Receiver<WriteCmd>,
+    mut options: Options,
 ) -> Result<()> {
     let mut boost_until = tokio::time::Instant::now();
     let mut next = tokio::time::Instant::now();
@@ -399,22 +543,26 @@ async fn write_view(
     let mut ended = false;
     let mut deadline = next;
     loop {
-        let out = tokio::select! {
+        let (out, is_frame) = tokio::select! {
             biased;
-            msg=replies.recv()=>{
-                let (msg,interactive,swap)=msg.context("DISCONNECTED")?;
-                if let Some(rx)=swap {
+            cmd=replies.recv()=>{
+                let cmd=cmd.context("DISCONNECTED")?;
+                if let Some((rx, _))=cmd.swap {
                     frames=rx;
                     pending=false;
                     ended=false;
                     next=tokio::time::Instant::now();
                 }
-                if options.fps.is_none() && interactive {
+                if let Some(new_fps)=cmd.fps {
+                    options.fps=new_fps;
+                    next=tokio::time::Instant::now();
+                }
+                if options.fps.is_none() && cmd.interactive {
                     let now=tokio::time::Instant::now();
                     if now>=boost_until {next=now;}
-                    boost_until=now+Duration::from_millis(500);
+                    boost_until=now+Duration::from_millis(1500);
                 }
-                msg
+                (cmd.msg, false)
             },
             _=tokio::time::sleep_until(next),if pending=>{
                 pending=false;
@@ -422,7 +570,7 @@ async fn write_view(
                 let fps=options.fps.unwrap_or(if now<boost_until {60}else{20});
                 next=now+Duration::from_secs_f64(1./fps as f64);
                 let frame=frames.borrow_and_update().clone().context("FRAME_MISSING")?;
-                frame.message(options.format=="jpeg")?
+                (frame.message(options.format=="jpeg")?, true)
             }
             _=tokio::time::sleep_until(deadline),if ended=>bail!("CAPTURE_ENDED"),
             changed=frames.changed(),if !pending && !ended=>{
@@ -431,7 +579,14 @@ async fn write_view(
                 continue;
             }
         };
+        let send_start = Instant::now();
         timeout(Duration::from_millis(500), sink.send(out)).await??;
+        if is_frame {
+            let send_dt = send_start.elapsed();
+            if send_dt >= Duration::from_millis(25) {
+                next = next.max(tokio::time::Instant::now() + send_dt);
+            }
+        }
     }
 }
 
@@ -454,23 +609,28 @@ pub(crate) async fn upgrade(
         Err(e) => return map_runtime_error(e).into_response(),
     };
     let active = rt.begin_active_op(&id);
-    let (control, human, input, frames, changes) = match rt.live.lock().await.get_mut(&id) {
-        Some(s) => (
-            s.control.clone(),
-            s.human.clone(),
-            s.input.clone(),
-            subscribe(s, &url),
-            s.tabs_changed.clone(),
-        ),
-        None => return axum::http::StatusCode::CONFLICT.into_response(),
-    };
+    let (control, human, input, frames, mut feed_cfg, changes) =
+        match rt.live.lock().await.get_mut(&id) {
+            Some(s) => {
+                let (frames, feed_cfg) = subscribe(s, &url, &options);
+                (
+                    s.control.clone(),
+                    s.human.clone(),
+                    s.input.clone(),
+                    frames,
+                    feed_cfg,
+                    s.tabs_changed.clone(),
+                )
+            }
+            None => return axum::http::StatusCode::CONFLICT.into_response(),
+        };
     let serve = move |client: WebSocket| async move {
         let _guard = active;
         let (sink, mut source) = client.split();
         let (tx, replies) = mpsc::channel(64);
         // Finish in-flight input before releasing ownership, even if the
         // outgoing socket stalls while a key-down acknowledgement is pending.
-        let writer = tokio::spawn(write_view(sink, frames, replies, options));
+        let writer = tokio::spawn(write_view(sink, frames, replies, options.clone()));
         let mut permit = None;
         let read = async {
             let mut tick = tokio::time::interval_at(
@@ -489,7 +649,7 @@ pub(crate) async fn upgrade(
                 let msg = tokio::select! {
                     _=tick.tick()=>{
                         ensure!(seen.elapsed()<Duration::from_secs(20)&&authorize(&rt,&headers,"admin").is_ok(),"EXPIRED");
-                        tx.try_send((Message::Ping(vec![]),false,None))?;
+                        tx.try_send(WriteCmd::reply(Message::Ping(vec![]), false))?;
                         if !watching {
                             ensure!(rt.collector.active_page_websocket(&id).await?==url,"PAGE_CHANGED");
                             continue;
@@ -583,10 +743,13 @@ pub(crate) async fn upgrade(
                                 input.rebind(&url).await?;
                             }
                             let mut live = rt.live.lock().await;
-                            swap = Some(subscribe(
+                            let (rx, cfg) = subscribe(
                                 live.get_mut(&id).context("SESSION_NOT_RUNNING")?,
                                 &url,
-                            ));
+                                &options,
+                            );
+                            feed_cfg = cfg.clone();
+                            swap = Some((rx, cfg));
                         }
                         current_tab_id = Some(snap.active_tab_id.clone());
                         let mut reply = json!({"ok":error.is_none(),"control":permit.is_some(),"occupied":*human.borrow(),"activeTabId":snap.active_tab_id,"tabs":snap.tabs,"tabLimit":rt.limits.tab_budget,"switched":swap.is_some()});
@@ -600,7 +763,42 @@ pub(crate) async fn upgrade(
                         if let Some(e) = error {
                             reply["error"] = json!(e);
                         }
-                        tx.try_send((Message::Text(reply.to_string()), edit, swap))?;
+                        tx.try_send(WriteCmd {
+                            msg: Message::Text(reply.to_string()),
+                            interactive: edit,
+                            swap,
+                            fps: None,
+                        })?;
+                        continue;
+                    }
+                    if let Command::Stream { fps, quality } = cmd {
+                        let valid = fps.is_none_or(|f| f <= 60)
+                            && quality.is_none_or(|q| (20..=95).contains(&q));
+                        if valid {
+                            if let Some(q) = quality {
+                                feed_cfg.send_if_modified(|c| {
+                                    if c.quality != q {
+                                        c.quality = q;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        let mut reply = json!({"ok":valid,"control":permit.is_some(),"occupied":*human.borrow()});
+                        if let Some(n) = seq {
+                            reply["seq"] = json!(n);
+                        }
+                        if !valid {
+                            reply["error"] = json!("INVALID_STREAM");
+                        }
+                        tx.try_send(WriteCmd {
+                            msg: Message::Text(reply.to_string()),
+                            interactive: false,
+                            swap: None,
+                            fps: valid.then_some(fps.map(|f| (f > 0).then_some(f))).flatten(),
+                        })?;
                         continue;
                     }
                     if let Command::Resize { width, height } = cmd {
@@ -609,7 +807,7 @@ pub(crate) async fn upgrade(
                             if let Some(n) = seq {
                                 reply["seq"] = json!(n);
                             }
-                            tx.try_send((Message::Text(reply.to_string()), false, None))?;
+                            tx.try_send(WriteCmd::reply(Message::Text(reply.to_string()), false))?;
                             continue;
                         }
                         let valid = (320..=3840).contains(&width) && (240..=2160).contains(&height);
@@ -630,11 +828,11 @@ pub(crate) async fn upgrade(
                         if !valid {
                             reply["error"] = json!("INVALID_VIEWPORT");
                         }
-                        tx.try_send((Message::Text(reply.to_string()), resize_ok, None))?;
+                        tx.try_send(WriteCmd::reply(Message::Text(reply.to_string()), resize_ok))?;
                         continue;
                     }
                     if !matches!(cmd, Command::Release) && (permit.is_some() || watching) {
-                        let send_stale = |tx: &mpsc::Sender<Reply>,
+                        let send_stale = |tx: &mpsc::Sender<WriteCmd>,
                                           seq: Option<u64>,
                                           held: bool,
                                           occ: bool| {
@@ -642,7 +840,7 @@ pub(crate) async fn upgrade(
                             if let Some(n) = seq {
                                 reply["seq"] = json!(n);
                             }
-                            tx.try_send((Message::Text(reply.to_string()), false, None))
+                            tx.try_send(WriteCmd::reply(Message::Text(reply.to_string()), false))
                         };
                         if watching
                             && current_tab_id.is_some()
@@ -701,10 +899,9 @@ pub(crate) async fn upgrade(
                 if unknown {
                     reply["error"] = json!("INPUT_ACK_UNKNOWN");
                 }
-                tx.try_send((
+                tx.try_send(WriteCmd::reply(
                     Message::Text(reply.to_string()),
                     ok && permit.is_some(),
-                    None,
                 ))?;
             }
             Ok::<_, anyhow::Error>(())

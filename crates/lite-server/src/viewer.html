@@ -59,7 +59,7 @@ nav{padding:6px 8px 0;background:var(--rail);border-bottom:1px solid var(--line)
 #add{width:26px;height:26px;font-size:17px;margin-bottom:3px}
 .close-tab{width:20px;height:20px;font-size:15px}
 .row .close-tab:disabled{visibility:hidden}
-#bar{padding:7px 10px;background:var(--bar);border-bottom:1px solid var(--line)}
+#bar{padding:7px 10px;background:var(--bar);border-bottom:1px solid var(--line);flex-wrap:wrap;row-gap:6px}
 .addr-wrap{flex:1;display:flex;min-width:120px;position:relative}
 .addr-wrap input{padding-right:32px}
 #copy-url{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:26px;height:26px;background:transparent;color:var(--muted)}
@@ -133,9 +133,17 @@ dialog::backdrop{background:#070a0ee8}
     <option value="1280x720">1280×720</option>
   </select>
   <select id="fps" title="帧率预设" aria-label="帧率预设">
-    <option value="">自动帧率</option>
+    <option value="">自动 60</option>
+    <option value="30">30 fps</option>
     <option value="15">15 fps</option>
+    <option value="10">10 fps</option>
     <option value="5">5 fps</option>
+  </select>
+  <select id="qual" title="画质与远距流畅度" aria-label="画质">
+    <option value="auto">自动画质</option>
+    <option value="75">高清</option>
+    <option value="58">均衡</option>
+    <option value="40">远距流畅</option>
   </select>
   <button type="button" id="reconnect" hidden>重连</button>
   <button type="button" id="fs" class="icon-btn" title="全屏查看" aria-label="全屏查看"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button>
@@ -164,7 +172,7 @@ const api='/api/v1/lite/sessions', canvas=$('screen'), ctx=canvas.getContext('2d
 let token='', sid='', socket=null, selected='', tabs=[], sessions=[], held=false, occupied=false
 let limit=0, waiting=false, seq=0, generation=0, listing=0, retry, probe, drawable=false, frameEpoch=0
 let decoding=false, pendingBlob=null, failStreak=0, retryMs=400, armedClose='', armTimer=0
-let isDown=false, dragBtn=null, dblClick=false, pointerOp=Promise.resolve(), moveBusy=false, queuedMove=null, wheelBusy=false, queuedWheel=null, composing=false, lastResize=null, resizeTimer=0
+let isDown=false, dragBtn=null, dblClick=false, moveInFlight=0, moveTimer=0, queuedMove=null, wheelInFlight=0, wheelTimer=0, queuedWheel=null, composing=false, lastResize=null, resizeTimer=0, rttEma=0, autoQual=70
 let zoom=1, panX=0, panY=0, pinch=null, panning=null, gestureBase=1
 const touches=new Map()
 const pending=new Map(), orders=new Map(), fpsStamps=[]
@@ -377,9 +385,10 @@ function disconnect(){
   if(socket){socket.close();socket=null}
   for(const finish of pending.values())finish(null)
   pending.clear()
-  tabs=[]; selected=''; addr.value=''; isDown=false; dragBtn=null; dblClick=false; pointerOp=Promise.resolve()
-  moveBusy=false; queuedMove=null; wheelBusy=false; queuedWheel=null
-  clearTimeout(resizeTimer); lastResize=null
+  tabs=[]; selected=''; addr.value=''; isDown=false; dragBtn=null; dblClick=false
+  moveInFlight=0; clearTimeout(moveTimer); moveTimer=0; queuedMove=null
+  wheelInFlight=0; clearTimeout(wheelTimer); wheelTimer=0; queuedWheel=null
+  clearTimeout(resizeTimer); lastResize=null; rttEma=0; autoQual=70
   touches.clear(); pinch=null; panning=null
   ime.value=''; composing=false; $('rtt').textContent=''
   waiting=held=occupied=false
@@ -389,8 +398,9 @@ function select(id){
   disconnect(); sid=id; list(); render(); error()
   $('hint').textContent=id?'等待远程画面…':'选择一个浏览器，或新建独立会话'
   if(!id)return
-  const fps=$('fps').value
-  const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?format=jpeg'+(fps?'&fps='+fps:''),location.href)
+  const fps=$('fps').value, qual=$('qual').value
+  const qs='format=jpeg'+(fps?'&fps='+fps:'')+(qual!=='auto'?'&quality='+qual:'')
+  const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?'+qs,location.href)
   url.protocol=location.protocol==='https:'?'wss:':'ws:'
   const ws=socket=new WebSocket(url,['lite-v1',b64url(token)])
   const timer=setTimeout(()=>ws.close(),12000)
@@ -444,7 +454,15 @@ function send(op,data={}){
     const timer=setTimeout(()=>ws.close(),16000)
     pending.set(id,msg=>{
       clearTimeout(timer); pending.delete(id)
-      if(op!=='tabs')$('rtt').textContent=Math.round(performance.now()-t0)+' ms'
+      if(op!=='tabs'&&op!=='stream'){
+        const rtt=performance.now()-t0
+        $('rtt').textContent=Math.round(rtt)+' ms'
+        rttEma=rttEma?rttEma*0.7+rtt*0.3:rtt
+        if($('qual').value==='auto'&&socket?.readyState===1){
+          const target=autoQual===70?(rttEma>=155?38:rttEma>=75?52:70):autoQual===52?(rttEma>=155?38:rttEma<45?70:52):(rttEma<45?70:rttEma<125?52:38)
+          if(target!==autoQual){autoQual=target;send('stream',{quality:target})}
+        }
+      }
       resolve(msg)
     })
     ws.send(JSON.stringify({op,seq:id,expected_tab:selected||undefined,...data}))
@@ -497,7 +515,13 @@ $('zval').onclick=()=>resetZoom()
 for(const btn of document.querySelectorAll('[data-step]'))btn.onclick=()=>action('history',{delta:Number(btn.dataset.step)})
 $('toggle').onclick=()=>action(held?'release':'takeover')
 $('add').onclick=()=>action('open_tab')
-$('fps').onchange=()=>{if(sid)select(sid)}
+$('fps').onchange=()=>{if(socket?.readyState===1)send('stream',{fps:Number($('fps').value)||0})}
+$('qual').onchange=()=>{
+  if(socket?.readyState!==1)return
+  const q=$('qual').value
+  if(q==='auto'){autoQual=70;send('stream',{quality:rttEma>=140?38:rttEma>=60?52:70})}
+  else send('stream',{quality:Number(q)})
+}
 $('reconnect').onclick=()=>{if(sid){retryMs=400;select(sid)}}
 $('nav-toggle').onclick=()=>document.body.classList.toggle('collapsed')
 $('fs').onclick=()=>document.fullscreenElement?document.exitFullscreen().catch(()=>{}):document.querySelector('section').requestFullscreen?.().catch(()=>{})
@@ -521,17 +545,21 @@ function mapPoint(e){
   return (x>=0&&x<canvas.width&&y>=0&&y<canvas.height)?{x,y}:null
 }
 function flushMove(){
-  if(moveBusy||!queuedMove||!canInput())return
-  const pt=queuedMove, ws=socket, tab=selected; queuedMove=null; moveBusy=true
-  send('move',pt).finally(()=>{moveBusy=false;if(ws===socket&&tab===selected)flushMove()})
+  if(moveInFlight>=2||!queuedMove||!canInput()){return}
+  if(moveTimer)return
+  const pt=queuedMove, ws=socket, tab=selected; queuedMove=null; moveInFlight++
+  send('move',pt).finally(()=>{moveInFlight=Math.max(0,moveInFlight-1);if(ws===socket&&tab===selected)flushMove()})
+  moveTimer=setTimeout(()=>{moveTimer=0;if(ws===socket&&tab===selected)flushMove()},33)
 }
 function flushWheel(){
-  if(wheelBusy||!queuedWheel||!canInput())return
+  if(wheelInFlight>=2||!queuedWheel||!canInput()){return}
+  if(wheelTimer)return
   const d=queuedWheel, ws=socket, tab=selected; queuedWheel=null
   if(!d.dx&&!d.dy)return
-  wheelBusy=true
+  wheelInFlight++
   send('wheel',{dx:Math.max(-2000,Math.min(2000,d.dx)),dy:Math.max(-2000,Math.min(2000,d.dy))})
-    .finally(()=>{wheelBusy=false;if(ws===socket&&tab===selected)flushWheel()})
+    .finally(()=>{wheelInFlight=Math.max(0,wheelInFlight-1);if(ws===socket&&tab===selected)flushWheel()})
+  wheelTimer=setTimeout(()=>{wheelTimer=0;if(ws===socket&&tab===selected)flushWheel()},33)
 }
 function placeIme(e){
   const r=stage.getBoundingClientRect()
@@ -609,17 +637,14 @@ canvas.onpointerdown=e=>{
   dragBtn=btn
   if(btn===0&&e.detail===2){
     dblClick=true
-    pointerOp=pointerOp.then(()=>canInput()&&send('click',{...pt,button:0,click_count:2}))
+    if(canInput())send('click',{...pt,button:0,click_count:2})
     inspectSoon()
     return
   }
   dblClick=false
   queuedMove=null
-  pointerOp=pointerOp.then(async()=>{
-    if(!canInput())return
-    const r=await send('move',pt)
-    if(r?.ok&&canInput()){const d=await send('down',{button:btn});if(d?.ok)isDown=true}
-  })
+  isDown=true
+  send('down',{button:btn,...pt}).then(d=>{if(!d?.ok)isDown=false})
 }
 canvas.onpointermove=e=>{
   if(pinch||panning||!canInput())return
@@ -632,9 +657,12 @@ function finishPointer(e){
   const btn=dragBtn; dragBtn=null
   if(e?.pointerId!==undefined){try{canvas.releasePointerCapture(e.pointerId)}catch{}}
   if(dblClick){dblClick=false;isDown=false;return}
-  pointerOp=pointerOp.then(async()=>{
-    if(isDown){isDown=false;if(canInput()){await send('up',{button:btn});inspectSoon()}}
-  })
+  if(!isDown)return
+  isDown=false
+  if(!canInput())return
+  const pt=e?mapPoint(e):null
+  send('up',pt?{button:btn,...pt}:{button:btn})
+  inspectSoon()
 }
 canvas.onpointerup=finishPointer
 canvas.onpointercancel=finishPointer

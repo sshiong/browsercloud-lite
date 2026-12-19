@@ -327,24 +327,23 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
     vec![
         json!({
             "name": "browser_create",
-            "description": "Create and optionally start an isolated headless Chromium browser session with its own Profile and optional proxy.",
+            "description": "Create/start an isolated Chromium session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
                     "profile_id": { "type": "string" },
-                    "proxy_url": { "type": "string", "description":"Agent-bound encrypted proxy reference (cred_...). Direct credential-free proxy URLs require admin." },
+                    "proxy_url": { "type": "string", "description": "cred_... ref or admin proxy URL" },
                     "start_url": { "type": "string" },
                     "isolation_mode": {
                         "type": "string",
                         "enum": ["process", "context"],
-                        "default": "process",
-                        "description": "'process' (default, strong per-session Chromium process isolation) or 'context' (lightweight opt-in same-agent isolation; does not provide process-level isolation)"
+                        "default": "process"
                     },
                     "allowed_private_hosts": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional per-environment intranet host/CIDR allowlist (e.g. ['127.0.0.1:3000', '192.168.1.0/24', 'admin.internal']). Public internet works by default; unauthorized private requests are rejected without stopping the browser."
+                        "description": "Intranet host/CIDR allowlist"
                     },
                     "idle_timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 86400 },
                     "start": { "type": "boolean", "default": true }
@@ -353,7 +352,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_list",
-            "description": "List browser sessions owned by the current Agent token and report node backpressure status.",
+            "description": "List sessions owned by this token.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -363,7 +362,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_navigate",
-            "description": "Navigate a browser session's active tab to an SSRF-validated HTTP(S) URL. Auto-wakes hibernated sessions.",
+            "description": "Navigate active tab to an HTTP(S) URL (auto-wakes).",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id", "url"],
@@ -375,7 +374,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_observe",
-            "description": "Observe page state using mode: 'tabs' (tab IDs and titles without DOM), 'tree' (full structured summary), 'find' (semantic search including offscreen elements and <select> options), 'inspect' (exact element IDs), or 'diff' (incremental DOM delta since since_state_version).",
+            "description": "Observe page state (prefer browser_turn with brief:true for fewer tokens).",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id"],
@@ -388,25 +387,25 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "element_ids": { "type": "array", "items": { "type": "string" } },
                     "since_state_version": { "type": "integer" },
-                    "since_cursor": {"type":"string","description":"Exact prior stateCursor. On fullRequired replace the baseline with summary."}
+                    "since_cursor": { "type": "string" }
                 }
             }
         }),
         json!({
             "name": "browser_act",
-            "description": "Execute one smooth browser action (click, double_click, right_click, hover, fill, type, clear, select, check, uncheck, press_key, drag, swipe, scroll, mouse_down, mouse_up, drop, open_tab, switch_tab, close_tab, accept_dialog, dismiss_dialog). Auto-scrolls offscreen targets and clicks open custom dropdowns.",
+            "description": "Execute one action (auto-scrolls offscreen targets). Prefer browser_turn for multi-step flows.",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id", "action"],
                 "properties": {
-                    "idempotency_key":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$","description":"Reuse for identical retries within 24 hours. Unknown result requires observation."},
+                    "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
                     "session_id": { "type": "string" },
                     "action": { "type": "string" },
                     "target": { "type": "string" },
                     "target_revision": { "type": "integer" },
                     "end_target": { "type": "string" },
                     "value": { "type": "string" },
-                    "value_ref": { "type": "string", "description": "Credential Vault reference (cred_...) resolved strictly in memory on authorized domains" },
+                    "value_ref": { "type": "string" },
                     "key": { "type": "string" },
                     "button": { "type": "integer" },
                     "delta_x": { "type": "integer" },
@@ -420,12 +419,12 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_act_batch",
-            "description": "Execute 1–20 browser actions with per-step timing and stable element rebinding. For action=wait put browser_wait parameters in wait. Timeouts stop the batch.",
+            "description": "Execute 1-20 actions in order. Put wait params in step.wait.",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id", "steps"],
                 "properties": {
-                    "idempotency_key":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$","description":"Reuse for identical retries within 24 hours. Unknown result requires observation."},
+                    "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
                     "session_id": { "type": "string" },
                     "steps": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "object" } },
                     "stop_on_error": { "type": "boolean", "default": true },
@@ -435,7 +434,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_wait",
-            "description": "Wait for regional/element readiness ('element_ready'), DOM quiet ('dom_quiet'), document stability ('state_stable'), visual frame stability ('visual_stable'), or app predicates ('app_condition').",
+            "description": "Wait for element, DOM quiet, state stability, visual stability, or app condition.",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id"],
@@ -453,7 +452,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_screenshot",
-            "description": "Capture a PNG screenshot of the active viewport, full page, or a specific element without exposing raw CDP.",
+            "description": "Capture PNG screenshot (viewport, full_page, or target).",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id"],
@@ -466,7 +465,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_profile",
-            "description": "Manage admin-owned Profiles, checkpoints, and per-environment intranet authorization (once vs permanent): save/restore/list checkpoints, list_profiles, open (collaborate or start single-writer), grant/revoke Agent access (admin), or authorize_private_host/revoke_private_host.",
+            "description": "Manage profiles, checkpoints, grants, and intranet authorization.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -474,9 +473,9 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                     "session_id": { "type": "string" },
                     "profile_id": { "type": "string" },
                     "agent_id": { "type": "string" },
-                    "host": { "type": "string", "description": "Intranet host/port/CIDR for authorize_private_host or revoke_private_host" },
+                    "host": { "type": "string" },
                     "hosts": { "type": "array", "items": { "type": "string" } },
-                    "mode": { "type": "string", "enum": ["once", "permanent"], "description": "'once' (temporary for current session only) or 'permanent' (persisted on environment/profile so it never prompts again)" },
+                    "mode": { "type": "string", "enum": ["once", "permanent"] },
                     "ttl_seconds": { "type": "integer", "minimum": 10, "maximum": 86400 },
                     "action": { "type": "string", "enum": ["save", "restore", "list", "list_profiles", "open", "grant", "revoke", "authorize_private_host", "revoke_private_host"] },
                     "checkpoint_id": { "type": "string" }
@@ -485,7 +484,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "browser_close",
-            "description": "Hibernate (stop Chromium, keep Profile for auto-wake) or permanently close a browser session.",
+            "description": "Hibernate (default) or close a session.",
             "inputSchema": {
                 "type": "object",
                 "required": ["session_id"],
@@ -496,21 +495,40 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
             }
         }),
         json!({
-            "name":"browser_turn",
-            "description":"Run 0-20 ordered steps and return a compact view in one call. Use target ID or an exact unique locator {role,name}. Empty steps observe. Pass the last view.cursor as since_cursor for changes. On failure inspect failed.index before continuing.",
-            "inputSchema":{"type":"object","required":["session_id"],"properties":{
-                    "idempotency_key":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$","description":"Reuse for identical retries within 24 hours. Unknown result requires observation."},
-                "brief":{"type":"boolean","description":"Flat reply with cursor and full or diff rows [id,role,name?,attributes?]. Neither means no changed rows. Apply removed IDs. Full replaces prior state."},
-                "session_id":{"type":"string"},"since_cursor":{"type":"string"},"query":{"type":"string"},
-                "limit":{"type":"integer","minimum":1,"maximum":100},"max_duration_ms":{"type":"integer","maximum":180000},
-                "steps":{"type":"array","maxItems":20,"items":{"type":"object","required":["action"],"properties":{
-                    "action":{"type":"string","description":"click, type, fill, press_key, scroll, wait, or another browser_act action"},
-                    "locator":{"type":"object","required":["role","name"],"properties":{"role":{"type":"string"},"name":{"type":"string"}}},
-                    "target":{"type":"string"},"value":{"type":"string"},"value_ref":{"type":"string"},"key":{"type":"string"},
-                    "duration_ms":{"type":"integer"},"delta_y":{"type":"integer"},
-                    "wait":{"type":"object","description":"e.g. {mode: app_condition, title_contains: Done, timeout_ms: 2000}"}
-                }}}
-            }}
+            "name": "browser_turn",
+            "description": "Preferred: run 0-20 steps and return a compact view in 1 call. Pass brief:true, since_cursor, and query to minimize tokens. Use target ID or locator {role,name}.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+                    "brief": { "type": "boolean", "description": "Compact [id,role,name?,attrs?] diff/full rows" },
+                    "session_id": { "type": "string" },
+                    "since_cursor": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "max_duration_ms": { "type": "integer", "maximum": 180000 },
+                    "steps": {
+                        "type": "array",
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "required": ["action"],
+                            "properties": {
+                                "action": { "type": "string" },
+                                "locator": { "type": "object", "required": ["role", "name"], "properties": { "role": { "type": "string" }, "name": { "type": "string" } } },
+                                "target": { "type": "string" },
+                                "value": { "type": "string" },
+                                "value_ref": { "type": "string" },
+                                "key": { "type": "string" },
+                                "duration_ms": { "type": "integer" },
+                                "delta_y": { "type": "integer" },
+                                "wait": { "type": "object" }
+                            }
+                        }
+                    }
+                }
+            }
         }),
     ]
 }

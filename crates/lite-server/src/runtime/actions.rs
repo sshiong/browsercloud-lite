@@ -264,7 +264,7 @@ impl LiteRuntime {
         let _active_op = self.begin_active_op(session_id);
         self.ensure_running(&record).await?;
         let started = Instant::now();
-        let state = self
+        let (state, _) = self
             .timed_step(
                 caller,
                 session_id,
@@ -345,7 +345,7 @@ impl LiteRuntime {
         // invalidate the remaining steps, even if the mutex is now available.
         let mut handoff = self.handoff_watch(session_id).await?;
         let mut outcomes = Vec::with_capacity(params.steps.len());
-        let mut latest_state: Option<Arc<CurrentState>> = None;
+        let mut latest_bound: Option<(Arc<CurrentState>, Option<String>)> = None;
         let mut all_succeeded = true;
 
         for (index, step) in params.steps.iter().enumerate() {
@@ -357,10 +357,13 @@ impl LiteRuntime {
                     status: "TIMED_OUT".to_owned(),
                     duration_ms: 0,
                     error: Some("BATCH_MAX_DURATION_EXCEEDED".to_owned()),
-                    state_version: latest_state.as_ref().map(|s| s.state_version).unwrap_or(0),
-                    target_revision: latest_state
+                    state_version: latest_bound
                         .as_ref()
-                        .map(|s| s.target_revision)
+                        .map(|(s, _)| s.state_version)
+                        .unwrap_or(0),
+                    target_revision: latest_bound
+                        .as_ref()
+                        .map(|(s, _)| s.target_revision)
                         .unwrap_or(0),
                 });
                 break;
@@ -372,12 +375,12 @@ impl LiteRuntime {
                     session_id,
                     step,
                     max_duration.saturating_sub(batch_start.elapsed()),
-                    latest_state.clone(),
+                    latest_bound.clone(),
                     Some(&mut handoff),
                 )
                 .await
             {
-                Ok(state) => {
+                Ok((state, ws)) => {
                     outcomes.push(BatchStepOutcome {
                         index,
                         action: step.action.clone(),
@@ -387,7 +390,7 @@ impl LiteRuntime {
                         state_version: state.state_version,
                         target_revision: state.target_revision,
                     });
-                    latest_state = Some(state);
+                    latest_bound = Some((state, ws));
                 }
                 Err(error) => {
                     all_succeeded = false;
@@ -401,14 +404,17 @@ impl LiteRuntime {
                         status: if timed_out { "TIMED_OUT" } else { "FAILED" }.to_owned(),
                         duration_ms: step_start.elapsed().as_millis() as u64,
                         error: Some(error.to_string()),
-                        state_version: latest_state.as_ref().map(|s| s.state_version).unwrap_or(0),
-                        target_revision: latest_state
+                        state_version: latest_bound
                             .as_ref()
-                            .map(|s| s.target_revision)
+                            .map(|(s, _)| s.state_version)
+                            .unwrap_or(0),
+                        target_revision: latest_bound
+                            .as_ref()
+                            .map(|(s, _)| s.target_revision)
                             .unwrap_or(0),
                     });
                     // A failed action may have changed the document before it failed.
-                    latest_state = None;
+                    latest_bound = None;
                     if params.stop_on_error
                         || timed_out
                         || matches!(
@@ -422,8 +428,8 @@ impl LiteRuntime {
             }
         }
 
-        let final_state = match latest_state {
-            Some(s) => s,
+        let final_state = match latest_bound {
+            Some((s, _)) => s,
             None => self.refresh_state(session_id).await?,
         };
         self.store
@@ -457,7 +463,7 @@ impl LiteRuntime {
         let record = self.require_owned_session(caller, session_id)?;
         let _active_op = self.begin_active_op(session_id);
         self.ensure_running(&record).await?;
-        let (satisfied, state) = self.wait_state(session_id, &params, None).await?;
+        let (satisfied, state, _) = self.wait_state(session_id, &params, None).await?;
         let mut reply = json!({
             "satisfied":satisfied, "mode":params.mode,
             "stateCursor":state_cursor(&state),"stateVersion":state.state_version,
@@ -473,10 +479,10 @@ impl LiteRuntime {
         &self,
         session_id: &str,
         params: &WaitParams,
-        mut initial: Option<Arc<CurrentState>>,
-    ) -> Result<(bool, Arc<CurrentState>)> {
+        mut initial: Option<(Arc<CurrentState>, Option<String>)>,
+    ) -> Result<(bool, Arc<CurrentState>, Option<String>)> {
         let mut delay_ms = if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
-            16u64
+            12u64
         } else {
             200
         };
@@ -498,11 +504,9 @@ impl LiteRuntime {
         );
         let deadline = Instant::now() + budget;
         let mut last_activity_touch = Instant::now();
-        let mut hint = initial.is_some()
-            && params.mode == "app_condition"
-            && params.title_contains.is_some()
+        let can_page_hint = params.mode == "app_condition"
             && params.text.is_none()
-            && params.url_contains.is_none();
+            && (params.title_contains.is_some() || params.url_contains.is_some());
         let mut previous_hash: Option<String> = None;
         let mut previous_visual_hash: Option<String> = None;
         let mut stable_visual_count: u32 = 0;
@@ -516,9 +520,12 @@ impl LiteRuntime {
             }
             // The previous step just collected a live confirmation. It can satisfy
             // a following predicate immediately, but never supplies input geometry.
-            let state = match initial.take() {
-                Some(state) => state,
-                None => self.refresh_state(session_id).await?,
+            let (state, bound_ws) = match initial.take() {
+                Some((state, ws)) => (state, ws),
+                None => {
+                    let (s, ws) = self.refresh_bound(session_id).await?;
+                    (s, Some(ws))
+                }
             };
             let ready = match params.mode.as_str() {
                 "element_ready" => {
@@ -592,40 +599,66 @@ impl LiteRuntime {
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if ready {
-                return Ok((true, state));
+                return Ok((true, state, bound_ws));
             }
             if left.is_zero() {
-                return Ok((false, state));
+                return Ok((false, state, bound_ws));
             }
             previous_hash = Some(state.content_hash.clone());
             if left <= Duration::from_millis(12) {
                 tokio::time::sleep(left).await;
-                return Ok((false, state));
+                return Ok((false, state, bound_ws));
             }
-            // During the first few frames after input, avoid traversing a large DOM
-            // just to see if the title changed. Always confirm with a fresh full read.
-            if std::mem::take(&mut hint) && left >= Duration::from_millis(120) {
-                let _ = timeout(Duration::from_millis(56), async {
-                    loop {
-                        tokio::time::sleep(Duration::from_millis(7)).await;
-                        if self.collector.title_hint(session_id).await.as_deref()
-                            != Some(state.title.as_str())
-                        {
-                            break;
-                        }
+            // Avoid full DOM traversal while waiting solely on title/url predicates.
+            // Always confirm with a fresh full read once the hint matches.
+            if can_page_hint && left > Duration::from_millis(15) {
+                let mut hint_ms = 5u64;
+                loop {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem <= Duration::from_millis(15) {
+                        break;
                     }
-                })
-                .await;
+                    tokio::time::sleep(
+                        Duration::from_millis(hint_ms).min(rem - Duration::from_millis(10)),
+                    )
+                    .await;
+                    let Some((title, url)) = self.collector.page_hint(session_id).await else {
+                        break;
+                    };
+                    let title_hit = params
+                        .title_contains
+                        .as_deref()
+                        .is_none_or(|n| title.contains(n));
+                    let url_hit = params
+                        .url_contains
+                        .as_deref()
+                        .is_none_or(|n| url.contains(n));
+                    if title_hit && url_hit {
+                        break;
+                    }
+                    if last_activity_touch.elapsed() >= Duration::from_secs(5) {
+                        let _ = self.store.touch_session_activity(session_id, None);
+                        last_activity_touch = Instant::now();
+                    }
+                    hint_ms = match hint_ms {
+                        5 => 10,
+                        10 => 20,
+                        20 => 35,
+                        _ => 40,
+                    };
+                }
                 continue;
             }
             let delay = Duration::from_millis(delay_ms).min(left - Duration::from_millis(10));
             tokio::time::sleep(delay).await;
             // Rapidly changing UI settles in a few frames. Slow down idle polling.
             if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
-                delay_ms = if delay_ms == 16 {
-                    24
-                } else {
-                    (delay_ms * 2).min(400)
+                delay_ms = match delay_ms {
+                    12 => 20,
+                    20 => 35,
+                    35 => 60,
+                    60 => 100,
+                    _ => 150,
                 };
             }
         }
@@ -684,9 +717,9 @@ impl LiteRuntime {
         session_id: &str,
         step: &ActionStepParams,
         budget: Duration,
-        initial: Option<Arc<CurrentState>>,
+        initial: Option<(Arc<CurrentState>, Option<String>)>,
         handoff: Option<&mut tokio::sync::watch::Receiver<bool>>,
-    ) -> Result<Arc<CurrentState>> {
+    ) -> Result<(Arc<CurrentState>, Option<String>)> {
         if let Some(rx) = &handoff {
             ensure!(!rx.has_changed().unwrap_or(true), "CONTROL_CHANGED");
             ensure!(!*rx.borrow(), "CONTROL_BUSY");
@@ -698,7 +731,7 @@ impl LiteRuntime {
                 .ok_or_else(|| anyhow::anyhow!("WAIT_PARAMS_REQUIRED"))?;
             return timeout(budget, async {
                 let wait = self.wait_state(session_id, &params, initial);
-                let (ready, state) = if let Some(rx) = handoff {
+                let (ready, state, ws) = if let Some(rx) = handoff {
                     tokio::select! {
                         biased;
                         _ = rx.changed() => bail!("CONTROL_CHANGED"),
@@ -708,7 +741,7 @@ impl LiteRuntime {
                     wait.await?
                 };
                 ensure!(ready, "WAIT_TIMEOUT");
-                Ok(state)
+                Ok((state, ws))
             })
             .await
             .map_err(|_| anyhow::anyhow!("WAIT_TIMEOUT"))?;
@@ -717,8 +750,14 @@ impl LiteRuntime {
         if let Some(rx) = handoff {
             ensure!(!rx.has_changed().unwrap_or(true), "CONTROL_CHANGED");
         }
-        match timeout(budget, self.execute_single_step(caller, session_id, step)).await {
-            Ok(Ok(state)) => Ok(state),
+        let cached = initial.and_then(|(s, ws)| ws.map(|w| (s, w)));
+        match timeout(
+            budget,
+            self.execute_single_step(caller, session_id, step, cached),
+        )
+        .await
+        {
+            Ok(Ok(bound)) => Ok(bound),
             result => {
                 if let Ok(input) = self.input_for(session_id).await {
                     let _ = input.release_all().await;
@@ -733,8 +772,12 @@ impl LiteRuntime {
         caller: &AgentTokenRecord,
         session_id: &str,
         step: &ActionStepParams,
-    ) -> Result<Arc<CurrentState>> {
-        let (current, ws) = self.refresh_bound(session_id).await?;
+        cached: Option<(Arc<CurrentState>, String)>,
+    ) -> Result<(Arc<CurrentState>, Option<String>)> {
+        let (current, ws) = match cached {
+            Some(pair) => pair,
+            None => self.refresh_bound(session_id).await?,
+        };
         let resolved;
         let step = if let Some(locator) = &step.locator {
             ensure!(step.target.is_none(), "LOCATOR_AND_TARGET_CONFLICT");
@@ -913,9 +956,11 @@ impl LiteRuntime {
                     .collector
                     .resolve_target_for_action(session_id, target_ref, revision)
                     .await?;
-                let cx = (target.bounds.x + target.bounds.width / 2.0).round() as i32;
-                let cy = (target.bounds.y + target.bounds.height / 2.0).round() as i32;
+                let cx = ((target.bounds.x + target.bounds.width / 2.0).round() as i32).max(0);
+                let cy = ((target.bounds.y + target.bounds.height / 2.0).round() as i32).max(0);
                 let ledger = input.ledger_snapshot().await;
+                let need_move =
+                    (ledger.pointer_x, ledger.pointer_y) != (cx, cy) || ledger.last_sequence == 0;
                 let mut seq = ledger.last_sequence;
                 let mut next = || {
                     seq = seq.saturating_add(1);
@@ -931,36 +976,44 @@ impl LiteRuntime {
                         "click" | "click_target" => {
                             // A redundant mouseMoved can wait for a compositor frame.
                             // A press already carries the exact ledger coordinates.
-                            if (ledger.pointer_x, ledger.pointer_y) != (cx, cy)
-                                || ledger.last_sequence == 0
-                            {
+                            if need_move {
                                 glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
                                     .await?;
                             }
                             input.mouse_click(0, 1, next()).await?;
                         }
                         "double_click" => {
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(0, 2, next()).await?;
                         }
                         "right_click" => {
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(2, 1, next()).await?;
                         }
                         "check" => {
                             if target.checked != Some(true) {
-                                input.mouse_move(cx, cy, next()).await?;
+                                if need_move {
+                                    input.mouse_move(cx, cy, next()).await?;
+                                }
                                 input.mouse_click(0, 1, next()).await?;
                             }
                         }
                         "uncheck" => {
                             if target.checked != Some(false) {
-                                input.mouse_move(cx, cy, next()).await?;
+                                if need_move {
+                                    input.mouse_move(cx, cy, next()).await?;
+                                }
                                 input.mouse_click(0, 1, next()).await?;
                             }
                         }
                         "clear" => {
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(0, 1, next()).await?;
                             input.select_all(next()).await?;
                             input.key_down(InputKey::Backspace, next()).await?;
@@ -986,7 +1039,9 @@ impl LiteRuntime {
                                     .filter(|v| !v.is_empty())
                                     .ok_or_else(|| anyhow::anyhow!("TEXT_VALUE_REQUIRED"))?
                             };
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(0, 1, next()).await?;
                             input.insert_text(text, next()).await?;
                         }
@@ -1010,7 +1065,9 @@ impl LiteRuntime {
                                     .filter(|v| !v.is_empty())
                                     .ok_or_else(|| anyhow::anyhow!("TEXT_VALUE_REQUIRED"))?
                             };
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(0, 1, next()).await?;
                             select_all_and_type(&input, text, &mut next).await?;
                         }
@@ -1021,7 +1078,9 @@ impl LiteRuntime {
                                     .or(step.value.as_deref())
                                     .ok_or_else(|| anyhow::anyhow!("KEY_REQUIRED"))?,
                             )?;
-                            input.mouse_move(cx, cy, next()).await?;
+                            if need_move {
+                                input.mouse_move(cx, cy, next()).await?;
+                            }
                             input.mouse_click(0, 1, next()).await?;
                             input.key_down(key.clone(), next()).await?;
                             input.key_up(key, next()).await?;
@@ -1104,7 +1163,8 @@ impl LiteRuntime {
                 live.tabs_changed.send_replace(());
             }
         }
-        self.refresh_state(session_id).await
+        let (fresh, fresh_ws) = self.refresh_bound(session_id).await?;
+        Ok((fresh, Some(fresh_ws)))
     }
 }
 
@@ -1213,9 +1273,10 @@ fn target_matches_query(target: &state_collector::InteractiveTarget, lower_query
 }
 
 fn compact_tree_payload(state: &CurrentState) -> Value {
-    let mut text_parts = Vec::new();
-    if !state.title.trim().is_empty() {
-        text_parts.push(state.title.trim().to_owned());
+    let mut text_parts: Vec<&str> = Vec::new();
+    let title = state.title.trim();
+    if !title.is_empty() {
+        text_parts.push(title);
     }
     for target in &state.targets {
         if target.visible && !target.sensitive {
@@ -1225,7 +1286,9 @@ fn compact_tree_payload(state: &CurrentState) -> Value {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                text_parts.push(name.to_owned());
+                if text_parts.last().copied() != Some(name) {
+                    text_parts.push(name);
+                }
             }
             if let Some(val) = target
                 .value
@@ -1233,13 +1296,15 @@ fn compact_tree_payload(state: &CurrentState) -> Value {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                text_parts.push(val.to_owned());
+                if text_parts.last().copied() != Some(val) {
+                    text_parts.push(val);
+                }
             }
         }
     }
     let mut visible_text = text_parts.join(" · ");
-    if visible_text.len() > 4_000 {
-        visible_text.truncate(visible_text.floor_char_boundary(4_000));
+    if visible_text.len() > 1_000 {
+        visible_text.truncate(visible_text.floor_char_boundary(1_000));
     }
     json!({
         "url": state.url,
