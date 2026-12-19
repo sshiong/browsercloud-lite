@@ -343,6 +343,8 @@ impl LiteRuntime {
             isolation_mode: None,
             allowed_private_hosts: allowed,
             idle_timeout_seconds: Some(snap.idle),
+            viewport_width: None,
+            viewport_height: None,
             start: false,
         };
         let created = self

@@ -107,6 +107,10 @@ enum Command {
         dx: i32,
         dy: i32,
     },
+    Resize {
+        width: u32,
+        height: u32,
+    },
 }
 
 impl LiteRuntime {
@@ -188,7 +192,8 @@ async fn dispatch(
         | Command::SwitchTab { .. }
         | Command::CloseTab { .. }
         | Command::History { .. }
-        | Command::Navigate { .. } => unreachable!(),
+        | Command::Navigate { .. }
+        | Command::Resize { .. } => unreachable!(),
         Command::Release => {
             input.release_all().await?;
             *permit = None;
@@ -596,6 +601,36 @@ pub(crate) async fn upgrade(
                             reply["error"] = json!(e);
                         }
                         tx.try_send((Message::Text(reply.to_string()), edit, swap))?;
+                        continue;
+                    }
+                    if let Command::Resize { width, height } = cmd {
+                        if permit.is_none() {
+                            let mut reply = json!({"ok":false,"control":false,"occupied":*human.borrow(),"error":"TAKEOVER_REQUIRED"});
+                            if let Some(n) = seq {
+                                reply["seq"] = json!(n);
+                            }
+                            tx.try_send((Message::Text(reply.to_string()), false, None))?;
+                            continue;
+                        }
+                        let valid = (320..=3840).contains(&width) && (240..=2160).contains(&height);
+                        let resize_ok = valid
+                            && matches!(
+                                timeout(
+                                    Duration::from_secs(3),
+                                    rt.collector.resize_viewport(&id, width, height),
+                                )
+                                .await,
+                                Ok(Ok(()))
+                            );
+                        let mut reply =
+                            json!({"ok":resize_ok,"control":true,"occupied":*human.borrow()});
+                        if let Some(n) = seq {
+                            reply["seq"] = json!(n);
+                        }
+                        if !valid {
+                            reply["error"] = json!("INVALID_VIEWPORT");
+                        }
+                        tx.try_send((Message::Text(reply.to_string()), resize_ok, None))?;
                         continue;
                     }
                     if !matches!(cmd, Command::Release) && (permit.is_some() || watching) {

@@ -231,6 +231,8 @@ impl LiteRuntime {
                     isolation_mode: None,
                     allowed_private_hosts: params.allowed_private_hosts,
                     idle_timeout_seconds: params.idle_timeout_seconds,
+                    viewport_width: None,
+                    viewport_height: None,
                     start: params.start,
                 },
                 profile_id.to_owned(),

@@ -125,6 +125,10 @@ pub struct CreateSessionParams {
     #[serde(default)]
     pub allowed_private_hosts: Vec<String>,
     pub idle_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub viewport_width: Option<u32>,
+    #[serde(default)]
+    pub viewport_height: Option<u32>,
     #[serde(default = "default_true")]
     pub start: bool,
 }
@@ -742,6 +746,16 @@ impl LiteRuntime {
             .idle_timeout_seconds
             .unwrap_or(self.config.default_idle_timeout_seconds)
             .clamp(30, 86_400);
+        ensure!(
+            params.viewport_width.is_some() == params.viewport_height.is_some(),
+            "INVALID_VIEWPORT"
+        );
+        if let (Some(w), Some(h)) = (params.viewport_width, params.viewport_height) {
+            ensure!(
+                (320..=3840).contains(&w) && (240..=2160).contains(&h),
+                "INVALID_VIEWPORT"
+            );
+        }
         let isolation_mode = match params
             .isolation_mode
             .as_deref()
@@ -818,6 +832,9 @@ impl LiteRuntime {
             if let Err(error) = self.ensure_running_locked(&record).await {
                 let _ = self.store.update_session_state(&session_id, "FAILED", None);
                 return Err(error);
+            }
+            if let (Some(w), Some(h)) = (params.viewport_width, params.viewport_height) {
+                let _ = self.collector.resize_viewport(&session_id, w, h).await;
             }
             if let Some(url) = start_url.as_deref() {
                 self.collector.navigate(&session_id, url).await?;
@@ -1478,6 +1495,8 @@ mod quota_and_save_tests {
                     isolation_mode: None,
                     allowed_private_hosts: Vec::new(),
                     idle_timeout_seconds: None,
+                    viewport_width: None,
+                    viewport_height: None,
                     start: false,
                 },
             )
@@ -1556,6 +1575,8 @@ mod quota_and_save_tests {
                     isolation_mode: None,
                     allowed_private_hosts: Vec::new(),
                     idle_timeout_seconds: None,
+                    viewport_width: None,
+                    viewport_height: None,
                     start: false,
                 },
             )
@@ -1603,6 +1624,8 @@ mod quota_and_save_tests {
                     isolation_mode: None,
                     allowed_private_hosts: Vec::new(),
                     idle_timeout_seconds: Some(30),
+                    viewport_width: None,
+                    viewport_height: None,
                     start: false,
                 },
             )
@@ -1788,6 +1811,8 @@ mod quota_and_save_tests {
                     isolation_mode: None,
                     allowed_private_hosts: Vec::new(),
                     idle_timeout_seconds: None,
+                    viewport_width: None,
+                    viewport_height: None,
                     start: false,
                 },
             )
@@ -1815,6 +1840,8 @@ mod quota_and_save_tests {
                     isolation_mode: None,
                     allowed_private_hosts: vec!["192.168.0.0/16".to_owned()],
                     idle_timeout_seconds: None,
+                    viewport_width: None,
+                    viewport_height: None,
                     start: false,
                 },
             )

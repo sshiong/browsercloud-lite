@@ -3789,6 +3789,97 @@ impl CdpStateCollector {
         anyhow::bail!("CDP websocket closed before viewport response")
     }
 
+    /// Resizes the active browser window so the CSS content viewport matches `(width, height)`.
+    pub async fn resize_viewport(
+        &self,
+        session_id: &str,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (320..=3840).contains(&width) && (240..=2160).contains(&height),
+            "INVALID_VIEWPORT"
+        );
+        let endpoint = self
+            .endpoints
+            .read()
+            .await
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("session runtime is not registered"))?;
+        let snap = self.tab_snapshot(session_id).await?;
+        let (dw, dh) = match Self::cdp_command_with_params(
+            &snap.active_websocket_url,
+            "Runtime.evaluate",
+            411,
+            serde_json::json!({
+                "expression": "[Math.max(0,window.outerWidth-window.innerWidth),Math.max(0,window.outerHeight-window.innerHeight)]",
+                "returnByValue": true
+            }),
+        )
+        .await
+        {
+            Ok(res) => {
+                let arr = res.pointer("/result/value").and_then(serde_json::Value::as_array);
+                let w = arr
+                    .and_then(|a| a.first())
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+                    .min(300) as u32;
+                let h = arr
+                    .and_then(|a| a.get(1))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+                    .min(300) as u32;
+                (w, h)
+            }
+            Err(_) => (0, 0),
+        };
+        let browser_ws = Self::browser_websocket(&endpoint).await?;
+        Self::require_loopback_websocket(&browser_ws)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let (mut socket, _) = tokio::time::timeout_at(deadline, connect_ws(browser_ws))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP browser websocket connection timed out"))??;
+        let rpc = |id: i64, method: &str, params: serde_json::Value| {
+            serde_json::json!({"id": id, "method": method, "params": params}).to_string()
+        };
+        tokio::time::timeout_at(
+            deadline,
+            socket.send(Message::Text(rpc(
+                412,
+                "Browser.getWindowForTarget",
+                serde_json::json!({"targetId": snap.active_tab_id}),
+            ))),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("CDP Browser.getWindowForTarget timed out"))??;
+        let win =
+            Self::wait_cdp_reply(&mut socket, 412, "Browser.getWindowForTarget", deadline).await?;
+        let window_id = win
+            .get("windowId")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| anyhow::anyhow!("CDP windowId is unavailable"))?;
+        tokio::time::timeout_at(
+            deadline,
+            socket.send(Message::Text(rpc(
+                413,
+                "Browser.setWindowBounds",
+                serde_json::json!({
+                    "windowId": window_id,
+                    "bounds": {
+                        "width": width.saturating_add(dw),
+                        "height": height.saturating_add(dh)
+                    }
+                }),
+            ))),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("CDP Browser.setWindowBounds timed out"))??;
+        Self::wait_cdp_reply(&mut socket, 413, "Browser.setWindowBounds", deadline).await?;
+        Ok(())
+    }
+
     pub async fn scroll(&self, session_id: &str, delta_y: i32) -> anyhow::Result<()> {
         anyhow::ensure!(
             (100..=2000).contains(&delta_y.abs()),

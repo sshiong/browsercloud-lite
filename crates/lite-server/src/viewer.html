@@ -67,15 +67,21 @@ nav{padding:6px 8px 0;background:var(--rail);border-bottom:1px solid var(--line)
 #toggle:not(:disabled),#login button,#empty-create{background:var(--mint);color:var(--mint-ink);font-weight:650}
 #toggle.held:not(:disabled){background:var(--amber);color:var(--amber-ink)}
 #toggle.nudge{box-shadow:0 0 0 2px var(--mint)}
-main{display:grid;place-items:center;flex:1;min-height:0;background:var(--bg);position:relative;overflow:hidden}
+main{display:grid;place-items:center;flex:1;min-height:0;background:var(--bg);position:relative;overflow:hidden;touch-action:none}
 main.held{box-shadow:inset 0 0 0 1px var(--amber)}
-#screen{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;touch-action:none}
+#screen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;touch-action:none;transform-origin:center center}
 #ime{position:absolute;left:0;top:0;width:2px;height:18px;padding:0;border:0;opacity:0;pointer-events:none;resize:none;overflow:hidden;background:transparent;color:transparent}
 #overlay{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;padding:24px;text-align:center}
 #overlay[hidden]{display:none}
 .empty-card{pointer-events:auto;display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--muted);max-width:340px}
 footer{padding:6px 12px;font-size:12px;color:var(--muted);background:var(--rail);border-top:1px solid var(--line);min-height:32px;justify-content:space-between;flex-wrap:wrap}
 .tele{gap:10px;font-variant-numeric:tabular-nums}
+.zctl{display:inline-flex;align-items:center;background:var(--ctrl);border-radius:6px;overflow:hidden}
+.zctl[hidden]{display:none}
+.zbtn{background:transparent;border:0;border-radius:0;padding:2px 7px;min-width:24px;color:var(--text);font-size:11.5px;line-height:1.4;font-variant-numeric:tabular-nums}
+.zbtn:hover:enabled{background:var(--ctrl-h)}
+#zval{min-width:44px;text-align:center;color:var(--muted)}
+#zval:hover:enabled{color:var(--text)}
 .chip{background:transparent;border:0;padding:1px 4px;color:var(--muted);font-size:11.5px;font-family:ui-monospace,monospace}
 .chip:hover:enabled{color:var(--text);background:var(--ctrl)}
 #err{color:var(--err)}
@@ -119,6 +125,13 @@ dialog::backdrop{background:#070a0ee8}
   </div>
   <button id="go" disabled>前往</button>
   <button type="button" id="toggle" disabled>接管浏览器</button>
+  <select id="vp" title="画面比例" aria-label="画面比例">
+    <option value="auto">自适应窗口</option>
+    <option value="1280x800">1280×800</option>
+    <option value="1440x900">1440×900</option>
+    <option value="1920x1080">1920×1080</option>
+    <option value="1280x720">1280×720</option>
+  </select>
   <select id="fps" title="帧率预设" aria-label="帧率预设">
     <option value="">自动帧率</option>
     <option value="15">15 fps</option>
@@ -134,7 +147,7 @@ dialog::backdrop{background:#070a0ee8}
 </main>
 <footer>
   <div class="grp"><span id="sdot" class="dot"></span><span id="status" role="status">未连接</span><span id="err" role="alert"></span></div>
-  <div class="tele"><span id="dim"></span><span id="fps-live"></span><span id="rtt"></span><button type="button" id="sid-chip" class="chip" hidden title="点击复制会话 ID"></button></div>
+  <div class="tele"><span class="zctl" id="zctl" hidden><button type="button" id="zout" class="zbtn" title="缩小 (Ctrl/⌘ -)" aria-label="缩小">−</button><button type="button" id="zval" class="zbtn" title="重置缩放 (Ctrl/⌘ 0)" aria-label="重置缩放">100%</button><button type="button" id="zin" class="zbtn" title="放大 (Ctrl/⌘ +)" aria-label="放大">＋</button></span><span id="dim"></span><span id="fps-live"></span><span id="rtt"></span><button type="button" id="sid-chip" class="chip" hidden title="点击复制会话 ID"></button></div>
 </footer>
 </section>
 <dialog id="gate"><form id="login">
@@ -151,7 +164,9 @@ const api='/api/v1/lite/sessions', canvas=$('screen'), ctx=canvas.getContext('2d
 let token='', sid='', socket=null, selected='', tabs=[], sessions=[], held=false, occupied=false
 let limit=0, waiting=false, seq=0, generation=0, listing=0, retry, probe, drawable=false, frameEpoch=0
 let decoding=false, pendingBlob=null, failStreak=0, retryMs=400, armedClose='', armTimer=0
-let isDown=false, dragBtn=null, dblClick=false, pointerOp=Promise.resolve(), moveBusy=false, queuedMove=null, wheelBusy=false, queuedWheel=null, composing=false
+let isDown=false, dragBtn=null, dblClick=false, pointerOp=Promise.resolve(), moveBusy=false, queuedMove=null, wheelBusy=false, queuedWheel=null, composing=false, lastResize=null, resizeTimer=0
+let zoom=1, panX=0, panY=0, pinch=null, panning=null, gestureBase=1
+const touches=new Map()
 const pending=new Map(), orders=new Map(), fpsStamps=[]
 const ERRS={CONTROL_BUSY:'会话正由 Agent 或其他窗口操作，请稍后再试',NO_HISTORY_ENTRY:'没有更多浏览记录',STALE_TAB:'标签页已变化，操作未执行',TAB_QUOTA:'已达标签页上限',LAST_TAB:'请保留至少一个标签页',TAB_ACTION_FAILED:'标签页操作未成功',TAKEOVER_REQUIRED:'请先点击“接管浏览器”再操作',INPUT_ACK_UNKNOWN:'输入确认超时，请核对页面状态'}
 const SPECIAL_KEYS=/^(Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|Insert|F[1-9]|F1[0-2])$/
@@ -281,7 +296,7 @@ async function createBrowser(){
   const n=generation
   $('create').disabled=$('empty-create').disabled=true
   try{
-    const raw=$('start-url').value.trim(), body={interactive:true,name:nextSessionName()}
+    const vp=targetViewport(), raw=$('start-url').value.trim(), body={interactive:true,name:nextSessionName(),viewport_width:vp.width,viewport_height:vp.height}
     if(raw)body.start_url=normalizeUrl(raw)
     const {session}=await request(api,body)
     if(n!==generation)return
@@ -298,6 +313,38 @@ function clearFrame(){
   canvas.hidden=true; $('overlay').hidden=false
   ctx.clearRect(0,0,canvas.width,canvas.height)
   fpsStamps.length=0; $('fps-live').textContent=''; $('dim').textContent=''
+  resetZoom()
+}
+function applyZoom(){
+  zoom=Math.max(0.5,Math.min(4,zoom))
+  if(zoom<=1.001||!canvas.width||!canvas.height){
+    if(Math.abs(zoom-1)<=0.001)zoom=1
+    panX=0; panY=0
+  }else{
+    const r=stage.getBoundingClientRect()
+    const scale=Math.min(r.width/canvas.width,r.height/canvas.height)
+    const maxX=Math.max(0,(canvas.width*scale*zoom-r.width)/2)
+    const maxY=Math.max(0,(canvas.height*scale*zoom-r.height)/2)
+    panX=Math.max(-maxX,Math.min(maxX,panX))
+    panY=Math.max(-maxY,Math.min(maxY,panY))
+  }
+  canvas.style.transform=(zoom===1&&!panX&&!panY)?'':'translate('+panX.toFixed(1)+'px,'+panY.toFixed(1)+'px) scale('+zoom.toFixed(4)+')'
+  $('zval').textContent=Math.round(zoom*100)+'%'
+  $('zctl').hidden=!drawable
+}
+function setZoomAt(nextZoom,clientX,clientY){
+  const clamped=Math.max(0.5,Math.min(4,nextZoom))
+  const r=stage.getBoundingClientRect()
+  const cx=clientX===undefined?0:clientX-(r.left+r.width/2)
+  const cy=clientY===undefined?0:clientY-(r.top+r.height/2)
+  const ratio=clamped/zoom
+  panX=cx-(cx-panX)*ratio
+  panY=cy-(cy-panY)*ratio
+  zoom=clamped
+  applyZoom()
+}
+function resetZoom(){
+  zoom=1; panX=0; panY=0; applyZoom()
 }
 async function renderFrame(blob){
   if(decoding){pendingBlob=blob;return}
@@ -311,6 +358,7 @@ async function renderFrame(blob){
       if(resized||!drawable)$('dim').textContent=bmp.width+'×'+bmp.height
       ctx.drawImage(bmp,0,0)
       canvas.hidden=false; $('overlay').hidden=true; drawable=true
+      applyZoom()
       const now=performance.now()
       fpsStamps.push(now)
       while(fpsStamps.length && now-fpsStamps[0]>1000)fpsStamps.shift()
@@ -331,6 +379,8 @@ function disconnect(){
   pending.clear()
   tabs=[]; selected=''; addr.value=''; isDown=false; dragBtn=null; dblClick=false; pointerOp=Promise.resolve()
   moveBusy=false; queuedMove=null; wheelBusy=false; queuedWheel=null
+  clearTimeout(resizeTimer); lastResize=null
+  touches.clear(); pinch=null; panning=null
   ime.value=''; composing=false; $('rtt').textContent=''
   waiting=held=occupied=false
   clearFrame()
@@ -413,9 +463,37 @@ async function action(op,data){
   waiting=false; render()
   if(reply?.ok){
     if(op==='open_tab'){addr.focus();addr.select()}
+    if(op==='takeover')syncViewport(false)
     if(['navigate','history','release','takeover'].includes(op))inspectSoon()
   }
 }
+function targetViewport(){
+  const v=$('vp').value
+  if(v!=='auto'){const [w,h]=v.split('x').map(Number);return {width:w,height:h}}
+  const r=stage.getBoundingClientRect()
+  if(r.width<100||r.height<100)return {width:1280,height:800}
+  return {width:Math.max(500,Math.min(1920,Math.round(r.width))),height:Math.max(360,Math.min(1200,Math.round(r.height)))}
+}
+function syncViewport(force=false){
+  if(!canInput())return
+  const vp=targetViewport()
+  if(!force&&lastResize&&lastResize.w===vp.width&&lastResize.h===vp.height)return
+  if(Math.abs(canvas.width-vp.width)<=4&&Math.abs(canvas.height-vp.height)<=4)return
+  lastResize={w:vp.width,h:vp.height}
+  send('resize',vp)
+}
+$('vp').onchange=()=>{if(canInput())syncViewport(true)}
+if(typeof ResizeObserver==='function'){
+  new ResizeObserver(()=>{
+    if(drawable)applyZoom()
+    if($('vp').value!=='auto'||!canInput())return
+    clearTimeout(resizeTimer)
+    resizeTimer=setTimeout(()=>syncViewport(false),250)
+  }).observe(stage)
+}
+$('zout').onclick=()=>drawable&&setZoomAt(zoom/1.15)
+$('zin').onclick=()=>drawable&&setZoomAt(zoom*1.15)
+$('zval').onclick=()=>resetZoom()
 for(const btn of document.querySelectorAll('[data-step]'))btn.onclick=()=>action('history',{delta:Number(btn.dataset.step)})
 $('toggle').onclick=()=>action(held?'release':'takeover')
 $('add').onclick=()=>action('open_tab')
@@ -462,7 +540,63 @@ function placeIme(e){
   ime.focus({preventScroll:true})
 }
 canvas.oncontextmenu=e=>{if(held)e.preventDefault()}
+function touchMetrics(){
+  const [a,b]=[...touches.values()]
+  const r=stage.getBoundingClientRect()
+  const dx=b.x-a.x, dy=b.y-a.y
+  return {dist:Math.hypot(dx,dy)||1,mx:(a.x+b.x)/2-(r.left+r.width/2),my:(a.y+b.y)/2-(r.top+r.height/2)}
+}
+stage.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='touch'){
+    touches.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    try{stage.setPointerCapture(e.pointerId)}catch{}
+    if(touches.size===2){
+      e.preventDefault(); e.stopPropagation()
+      finishPointer(); panning=null
+      const m=touchMetrics()
+      pinch={dist:m.dist,mx:m.mx,my:m.my,startZoom:zoom,startPanX:panX,startPanY:panY}
+      return
+    }
+  }
+  if(drawable&&zoom>1&&(!held||e.altKey)){
+    e.preventDefault(); e.stopPropagation()
+    try{stage.setPointerCapture(e.pointerId)}catch{}
+    panning={id:e.pointerId,x:e.clientX,y:e.clientY,px:panX,py:panY}
+  }
+},true)
+stage.addEventListener('pointermove',e=>{
+  if(e.pointerType==='touch'&&touches.has(e.pointerId)){
+    touches.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    if(pinch&&touches.size===2){
+      e.preventDefault(); e.stopPropagation()
+      const m=touchMetrics()
+      const next=Math.max(0.5,Math.min(4,pinch.startZoom*(m.dist/pinch.dist)))
+      const ratio=next/pinch.startZoom
+      zoom=next
+      panX=m.mx-(pinch.mx-pinch.startPanX)*ratio
+      panY=m.my-(pinch.my-pinch.startPanY)*ratio
+      applyZoom()
+      return
+    }
+  }
+  if(panning&&panning.id===e.pointerId){
+    e.preventDefault(); e.stopPropagation()
+    panX=panning.px+(e.clientX-panning.x)
+    panY=panning.py+(e.clientY-panning.y)
+    applyZoom()
+  }
+},true)
+function endStagePointer(e){
+  if(touches.has(e.pointerId)){
+    touches.delete(e.pointerId)
+    if(touches.size<2)pinch=null
+  }
+  if(panning&&panning.id===e.pointerId)panning=null
+}
+stage.addEventListener('pointerup',endStagePointer,true)
+stage.addEventListener('pointercancel',endStagePointer,true)
 canvas.onpointerdown=e=>{
+  if(pinch||panning)return
   if(!held&&drawable&&selected){
     const t=$('toggle'); t.classList.add('nudge'); setTimeout(()=>t.classList.remove('nudge'),600); return
   }
@@ -488,7 +622,7 @@ canvas.onpointerdown=e=>{
   })
 }
 canvas.onpointermove=e=>{
-  if(!canInput())return
+  if(pinch||panning||!canInput())return
   const pt=mapPoint(e)
   if(!pt)return
   queuedMove=pt; flushMove()
@@ -504,14 +638,37 @@ function finishPointer(e){
 }
 canvas.onpointerup=finishPointer
 canvas.onpointercancel=finishPointer
-window.onblur=()=>finishPointer()
-canvas.onwheel=e=>{
-  if(!canInput())return
+window.onblur=()=>{touches.clear();pinch=null;panning=null;finishPointer()}
+stage.addEventListener('wheel',e=>{
+  if(!drawable)return
+  if(e.ctrlKey||e.metaKey){
+    e.preventDefault()
+    const dy=e.deltaMode===1?e.deltaY*16:e.deltaY
+    if(!dy)return
+    const factor=Math.abs(dy)>=40?(dy<0?1.15:1/1.15):Math.exp(-Math.max(-40,Math.min(40,dy))*0.012)
+    setZoomAt(zoom*factor,e.clientX,e.clientY)
+    return
+  }
+  if(!canInput()){
+    if(zoom>1){e.preventDefault();panX-=e.deltaX;panY-=e.deltaY;applyZoom()}
+    return
+  }
   e.preventDefault()
   if(!queuedWheel)queuedWheel={dx:0,dy:0}
   queuedWheel.dx+=Math.round(e.deltaX); queuedWheel.dy+=Math.round(e.deltaY)
   flushWheel()
-}
+},{passive:false})
+stage.addEventListener('gesturestart',e=>{if(!drawable)return;e.preventDefault();gestureBase=zoom})
+stage.addEventListener('gesturechange',e=>{if(!drawable)return;e.preventDefault();setZoomAt(gestureBase*e.scale,e.clientX,e.clientY)})
+stage.addEventListener('gestureend',e=>{if(!drawable)return;e.preventDefault()})
+window.addEventListener('keydown',e=>{
+  if(!drawable||!(e.ctrlKey||e.metaKey)||e.altKey)return
+  const el=document.activeElement
+  if(el===addr||el===$('start-url')||el===$('token'))return
+  if(e.key==='+'||e.key==='='){e.preventDefault();setZoomAt(zoom*1.15)}
+  else if(e.key==='-'){e.preventDefault();setZoomAt(zoom/1.15)}
+  else if(e.key==='0'){e.preventDefault();resetZoom()}
+})
 async function sendChunks(text){
   const norm=text.replace(/\r\n?/g,'\n')
   if(!norm)return
