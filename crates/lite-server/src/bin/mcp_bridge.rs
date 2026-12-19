@@ -88,6 +88,21 @@ fn load_bearer_token() -> Result<String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    let mut cli_url: Option<String> = None;
+    let mut cli_token: Option<String> = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--url" => {
+                cli_url = args.next().filter(|v| !v.trim().is_empty());
+            }
+            "--token" => {
+                cli_token = args.next().filter(|v| !v.trim().is_empty());
+            }
+            _ => {}
+        }
+    }
+
     let timeout_secs: u64 = env::var("MCP_BRIDGE_TIMEOUT_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -98,13 +113,32 @@ async fn main() -> Result<()> {
     let (client, endpoint, bearer) = if let Some(config) = env::var_os("LITE_FLEET_CONFIG") {
         lite_server::fleet::bridge(config.into(), timeout)?
     } else {
-        let endpoint =
-            env::var("MCP_HTTP_URL").unwrap_or_else(|_| "http://127.0.0.1:8130/mcp".to_owned());
-        (
-            Client::builder().timeout(timeout).build()?,
-            endpoint,
-            load_bearer_token()?,
-        )
+        let endpoint = cli_url
+            .or_else(|| {
+                env::var("MCP_HTTP_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:8130/mcp".to_owned());
+        let is_loopback = reqwest::Url::parse(&endpoint)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .is_some_and(|h| {
+                let bare = h.trim_start_matches('[').trim_end_matches(']');
+                bare.eq_ignore_ascii_case("localhost")
+                    || bare
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+        let mut builder = Client::builder().timeout(timeout);
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+        let bearer = match cli_token {
+            Some(tok) => tok,
+            None => load_bearer_token()?,
+        };
+        (builder.build()?, endpoint, bearer)
     };
 
     let stdin = BufReader::new(io::stdin());

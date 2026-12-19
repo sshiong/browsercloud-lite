@@ -144,7 +144,7 @@ fn unpack(data: &[u8], root: &Path, profile: &Path) -> Result<Snapshot> {
 
 async fn cdp(ws: &str, method: &str, params: Value) -> Result<Value> {
     tokio::time::timeout(Duration::from_secs(8), async {
-        let (mut socket, _) = tokio_tungstenite::connect_async(ws).await?;
+        let (mut socket, _) = tokio_tungstenite::connect_async_with_config(ws, None, true).await?;
         socket
             .send(Message::Text(
                 json!({"id":1,"method":method,"params":params}).to_string(),

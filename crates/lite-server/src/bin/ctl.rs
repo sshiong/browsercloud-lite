@@ -307,7 +307,8 @@ pub fn render_mcp_client_config(
 
 async fn run_doctor(root: &Path, url: &str) -> Result<()> {
     let mut sys = System::new_with_specifics(
-        sysinfo::RefreshKind::nothing().with_memory(sysinfo::MemoryRefreshKind::everything()),
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
     );
     sys.refresh_memory();
     let total_mib = sys.total_memory() / (1024 * 1024);

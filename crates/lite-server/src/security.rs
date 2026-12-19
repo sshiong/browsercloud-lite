@@ -2,8 +2,8 @@
 
 use anyhow::{bail, ensure, Result};
 use reqwest::Url;
+use ring::digest::{digest, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
-use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 
 /// Generates a high-entropy `bcl_<64 hex chars>` bearer token using OS CSPRNG.
@@ -17,8 +17,7 @@ pub fn generate_agent_token() -> Result<String> {
 
 /// Computes lowercase hex SHA-256 of a bearer token (only the hash is persisted in SQLite).
 pub fn hash_token(plaintext: &str) -> String {
-    let digest = Sha256::digest(plaintext.as_bytes());
-    hex_encode(&digest)
+    hex_encode(digest(&SHA256, plaintext.as_bytes()).as_ref())
 }
 
 /// Constant-time comparison of two equal-length hex digests.
@@ -29,17 +28,18 @@ pub fn constant_time_eq(left: &str, right: &str) -> bool {
         return false;
     }
     let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }
@@ -99,18 +99,37 @@ pub fn validate_navigation_url_with_policy(
 pub fn is_cloud_metadata_host(host: &str) -> bool {
     let lower = host
         .trim()
+        .trim_end_matches('.')
         .to_ascii_lowercase()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
-    matches!(
+    if matches!(
         lower.as_str(),
         "metadata.google.internal"
             | "metadata.goog"
             | "169.254.169.254"
             | "fd00:ec2::254"
             | "100.100.100.200"
-    )
+    ) {
+        return true;
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        let canonical = match ip {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => IpAddr::V6(v6),
+            },
+            v4 => v4,
+        };
+        return match canonical {
+            IpAddr::V4(v4) => {
+                v4.octets() == [169, 254, 169, 254] || v4.octets() == [100, 100, 100, 200]
+            }
+            IpAddr::V6(v6) => v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
+        };
+    }
+    false
 }
 
 pub fn parse_literal_ip(host: &str) -> Option<IpAddr> {
@@ -119,7 +138,7 @@ pub fn parse_literal_ip(host: &str) -> Option<IpAddr> {
 }
 
 pub fn is_private_or_intranet_host(host: &str) -> bool {
-    let lower = host.trim().to_ascii_lowercase();
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty() {
         return true;
     }
@@ -404,5 +423,14 @@ mod tests {
         assert!(matches_allowlist("https://browser.example.com", &patterns));
         assert!(!matches_allowlist("https://evil.invalid", &patterns));
         assert!(!matches_allowlist("127.0.0.1:abc", &patterns));
+    }
+
+    #[test]
+    fn metadata_and_intranet_checks_normalize_ipv6_and_trailing_dots() {
+        assert!(is_cloud_metadata_host("::ffff:169.254.169.254"));
+        assert!(is_cloud_metadata_host("fd00:0ec2::254"));
+        assert!(is_cloud_metadata_host("metadata.google.internal."));
+        assert!(is_private_or_intranet_host("localhost."));
+        assert!(!is_cloud_metadata_host("example.com."));
     }
 }

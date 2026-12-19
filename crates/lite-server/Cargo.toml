@@ -25,7 +25,7 @@ name = "browsercloud-bench"
 path = "src/bin/bench.rs"
 
 [dependencies]
-toml = "0.8"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 rustls.workspace=true
 tokio-rustls={version="0.26",default-features=false,features=["ring","tls12"]}
 webpki-roots="1"
@@ -47,7 +47,6 @@ ring.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 sysinfo.workspace = true
 tar.workspace = true
 tokio.workspace = true

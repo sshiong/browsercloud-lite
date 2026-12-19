@@ -3,97 +3,189 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>远程浏览器 · BrowserCloud</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237be0b8' stroke-width='2'%3E%3Crect x='3' y='4' width='18' height='16' rx='3'/%3E%3Cpath d='M3 9h18M8 14l2.5 2L8 18m5 0h3'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box}
-:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#10151b;color:#e2eaf1;--mint:#91e8c5;--line:#303a46}
-body{margin:0;display:grid;height:100dvh;grid-template-columns:218px minmax(0,1fr);overflow:hidden}
+:root{color-scheme:dark;font:13.5px/1.4 system-ui,-apple-system,sans-serif;--bg:#0b0f14;--rail:#121820;--bar:#19222d;--ctrl:#222e3c;--ctrl-h:#2d3b4b;--line:#2d3b4b;--text:#dde6ef;--muted:#8fa0b2;--mint:#7be0b8;--mint-ink:#0c261f;--amber:#f5be6b;--amber-ink:#2c1d07;--err:#f08a7e;background:var(--bg);color:var(--text)}
+body{margin:0;display:grid;height:100dvh;grid-template-columns:236px minmax(0,1fr);overflow:hidden;transition:grid-template-columns .18s ease}
+body.collapsed{grid-template-columns:0 minmax(0,1fr)}
+body.collapsed aside{padding-left:0;padding-right:0;border-right:0;opacity:0;pointer-events:none}
 aside,section{display:flex;flex-direction:column;min-height:0;min-width:0}
-aside{border-right:1px solid var(--line);padding:16px 12px;gap:12px}
-header,nav,form,footer,.row{display:flex;align-items:center;gap:7px}
-header{justify-content:space-between;font-weight:650;padding-left:6px}
-button,input{font:inherit;border:none;border-radius:8px;background:#293440;padding:9px 13px;color:inherit;white-space:nowrap}
-button{cursor:pointer}
-button:hover:enabled{background:#3c4957}
-button:disabled{opacity:.52;cursor:default}
+aside{background:var(--rail);border-right:1px solid var(--line);padding:12px 10px;gap:10px;overflow:hidden;transition:opacity .15s ease}
+header,nav,form,footer,.row,.grp,.smeta,.tele{display:flex;align-items:center;gap:6px}
+header{justify-content:space-between;padding:2px 4px;font-weight:650}
+.brand{display:flex;align-items:center;gap:7px;font-size:14px;letter-spacing:-.01em}
+.badge{font-size:11px;font-weight:600;padding:1px 6px;border-radius:999px;background:var(--ctrl);color:var(--muted);font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;border:1px solid transparent;border-radius:7px;background:var(--ctrl);padding:6px 10px;color:var(--text);white-space:nowrap}
+button,select{cursor:pointer}
+button:hover:enabled,select:hover:enabled{background:var(--ctrl-h)}
+button:disabled,select:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
-input{min-width:0;flex:1;background:#10151b;border:1px solid #3d4955}
-#sessions{overflow:auto;flex:1}
-#sessions button{display:block;text-align:left;width:100%;background:transparent;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis}
-#sessions button:hover{background:#1c252f}
-#sessions button[aria-current=true]{background:#233b38;color:var(--mint)}
-small{display:block;font-size:12px;color:#9cabb9;margin-top:5px}
-nav,form{padding:8px 12px;background:#1c242e}
-nav{padding:6px 10px 0;background:#10151b;gap:5px}
-#tabs{display:flex;min-width:0;overflow-x:auto;scrollbar-width:thin;gap:3px}
-.row{flex:0 1 208px;min-width:112px;gap:0;padding:0 7px 0 0;border-radius:10px 10px 0 0;color:#b4c1ce}
-.row:hover{background:#252f3a;color:#fff}
-.row.active{background:#1c242e;color:#fff}
-.row button:first-child{flex:1;min-width:0;text-align:left;background:transparent;overflow:hidden;text-overflow:ellipsis;padding:10px 8px 10px 13px;opacity:1}
-#add,.close-tab{display:grid;place-items:center;flex:none;padding:0;border-radius:50%;background:transparent;line-height:1}
-#add{width:30px;height:30px;font-size:20px;margin-bottom:3px}
-.close-tab{width:23px;height:23px;font-size:18px}
-#add:hover:enabled,.close-tab:hover:enabled{background:#43505e}
-.row .close-tab:disabled{visibility:hidden}
-@media (hover:hover) and (pointer:fine){
+input{min-width:0;flex:1;background:var(--bg);border-color:var(--line);padding:6px 9px}
+.icon-btn{display:grid;place-items:center;width:30px;height:30px;padding:0;flex:none}
+svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.create-box{display:flex;flex-direction:column;gap:6px}
+.create-row{display:flex;gap:4px}
+#create{flex:1;font-weight:550;text-align:left}
+#start-wrap{display:none}
+#start-wrap.open{display:flex}
+#sessions{overflow:auto;flex:1;display:flex;flex-direction:column;gap:4px;scrollbar-width:thin}
+.srow{display:flex;align-items:stretch;gap:2px;border-radius:8px;border:1px solid transparent;background:transparent}
+.srow:hover{background:#19222d}
+.srow.current{background:#1a302b;border-color:#2b5449}
+.sbtn{flex:1;min-width:0;text-align:left;background:transparent;padding:7px 8px;border-radius:7px;display:flex;flex-direction:column;gap:2px}
+.sbtn:hover:enabled{background:transparent}
+.stop-row{display:flex;align-items:center;gap:6px;min-width:0}
+.sname{overflow:hidden;text-overflow:ellipsis;font-weight:550}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--muted)}
+.dot.run{background:var(--mint)}
+.dot.idle{background:var(--amber)}
+.smeta{font-size:11.5px;color:var(--muted);overflow:hidden}
+.smeta span{overflow:hidden;text-overflow:ellipsis}
+.sclose{align-self:center;margin-right:4px;min-width:24px;height:24px;padding:0 5px;border-radius:6px;background:transparent;color:var(--muted);font-size:13px;flex:none}
+.sclose.armed{background:#4f2424;color:#ffd0cb;font-size:11px;font-weight:600}
+@media(hover:hover) and (pointer:fine){
+  .srow:not(:hover) .sclose:not(:focus-visible):not(.armed){opacity:0;pointer-events:none}
   .row:not(:hover) .close-tab:not(:focus-visible){opacity:0;pointer-events:none}
 }
-#toggle:not(:disabled),#login button{background:var(--mint);color:#112c27;font-weight:600}
-#toggle.held:not(:disabled){background:#ffce87}
-main{display:grid;place-items:center;flex:1;min-height:0;background:#080c10;position:relative}
-img{position:absolute;inset:0;height:100%;width:100%;object-fit:contain;outline:none!important}
-#hint{color:#9cabb9}
-footer{padding:8px 14px;font-size:12px;color:#bccbd7;min-height:36px;justify-content:space-between}
-#err{color:#ffc189}
-dialog{width:min(400px,94vw);border:1px solid #445364;border-radius:16px;background:#1c242e;padding:24px}
-dialog::backdrop{background:#0b1016f5}
-#login{flex-direction:column;align-items:stretch;padding:0;gap:14px}
-@media(max-width:760px){body{grid-template-columns:100%;grid-template-rows:auto 1fr}aside{flex-direction:row;gap:6px;padding:6px;border:0}header span{display:none}#sessions{display:flex;gap:4px}#sessions button{width:auto;flex-shrink:0;margin:0;max-width:150px}small{display:none}button{padding:8px}form{flex-wrap:wrap}#address{min-width:85px}}
+nav{padding:6px 8px 0;background:var(--rail);border-bottom:1px solid var(--line);gap:4px}
+#tabs{display:flex;min-width:0;overflow-x:auto;scrollbar-width:thin;gap:3px}
+.row{flex:0 1 200px;min-width:104px;gap:0;padding:0 5px 0 0;border-radius:8px 8px 0 0;color:var(--muted);border:1px solid transparent;border-bottom:0}
+.row:hover{background:#18212b;color:var(--text)}
+.row.active{background:var(--bar);color:var(--text);border-color:var(--line)}
+.row button:first-child{flex:1;min-width:0;text-align:left;background:transparent;overflow:hidden;text-overflow:ellipsis;padding:7px 6px 7px 10px;border-radius:7px 0 0 0}
+.row button:first-child:hover:enabled{background:transparent}
+#add,.close-tab{display:grid;place-items:center;flex:none;padding:0;border-radius:50%;background:transparent;line-height:1}
+#add{width:26px;height:26px;font-size:17px;margin-bottom:3px}
+.close-tab{width:20px;height:20px;font-size:15px}
+.row .close-tab:disabled{visibility:hidden}
+#bar{padding:7px 10px;background:var(--bar);border-bottom:1px solid var(--line)}
+.addr-wrap{flex:1;display:flex;min-width:120px;position:relative}
+.addr-wrap input{padding-right:32px}
+#copy-url{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:26px;height:26px;background:transparent;color:var(--muted)}
+#copy-url:hover:enabled{color:var(--text);background:var(--ctrl)}
+#toggle:not(:disabled),#login button,#empty-create{background:var(--mint);color:var(--mint-ink);font-weight:650}
+#toggle.held:not(:disabled){background:var(--amber);color:var(--amber-ink)}
+#toggle.nudge{box-shadow:0 0 0 2px var(--mint)}
+main{display:grid;place-items:center;flex:1;min-height:0;background:var(--bg);position:relative;overflow:hidden}
+main.held{box-shadow:inset 0 0 0 1px var(--amber)}
+#screen{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;touch-action:none}
+#ime{position:absolute;left:0;top:0;width:2px;height:18px;padding:0;border:0;opacity:0;pointer-events:none;resize:none;overflow:hidden;background:transparent;color:transparent}
+#overlay{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;padding:24px;text-align:center}
+#overlay[hidden]{display:none}
+.empty-card{pointer-events:auto;display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--muted);max-width:340px}
+footer{padding:6px 12px;font-size:12px;color:var(--muted);background:var(--rail);border-top:1px solid var(--line);min-height:32px;justify-content:space-between;flex-wrap:wrap}
+.tele{gap:10px;font-variant-numeric:tabular-nums}
+.chip{background:transparent;border:0;padding:1px 4px;color:var(--muted);font-size:11.5px;font-family:ui-monospace,monospace}
+.chip:hover:enabled{color:var(--text);background:var(--ctrl)}
+#err{color:var(--err)}
+dialog{width:min(380px,92vw);border:1px solid var(--line);border-radius:12px;background:var(--bar);color:var(--text);padding:22px}
+dialog::backdrop{background:#070a0ee8}
+#login{flex-direction:column;align-items:stretch;padding:0;gap:12px}
+.pw-wrap{display:flex;gap:4px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media(max-width:760px){body,body.collapsed{grid-template-columns:100%;grid-template-rows:auto 1fr}aside{flex-direction:row;flex-wrap:wrap;gap:6px;padding:6px 8px;border-right:0;border-bottom:1px solid var(--line);opacity:1!important;pointer-events:auto!important}.brand span,#start-toggle,#start-wrap,.smeta,#nav-toggle{display:none}#sessions{flex-direction:row;gap:4px}.srow{flex-shrink:0;max-width:165px}.sbtn{padding:5px 8px}#bar{flex-wrap:wrap}.addr-wrap{min-width:140px;order:10;flex-basis:100%}}
 </style>
 <aside>
-<header><span>浏览器</span><button id="refresh" title="刷新列表">↻</button></header>
-<button id="create">＋ 新建浏览器</button>
-<div id="sessions"></div>
-<button id="logout">断开</button>
+<header>
+  <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M8 14l2.5 2L8 18m5 0h3"/></svg><span>BrowserCloud</span><span id="count" class="badge">0</span></span>
+  <button id="refresh" class="icon-btn" title="刷新会话列表" aria-label="刷新会话列表"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+</header>
+<div class="create-box">
+  <div class="create-row">
+    <button id="create">＋ 新建浏览器</button>
+    <button id="start-toggle" class="icon-btn" title="指定初始网址" aria-label="指定初始网址" aria-expanded="false">▾</button>
+  </div>
+  <div id="start-wrap"><input id="start-url" placeholder="初始网址（可选）" autocomplete="off"></div>
+</div>
+<div id="sessions" role="list"></div>
+<button id="logout">断开连接</button>
 </aside>
 <section>
-<nav aria-label="浏览器标签页"><div id="tabs"></div><button id="add" title="在当前会话新建标签页" aria-label="新建标签页" disabled>＋</button></nav>
+<nav aria-label="浏览器标签页">
+  <button id="nav-toggle" class="icon-btn" title="折叠/展开侧栏" aria-label="切换侧栏"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <div id="tabs"></div>
+  <button id="add" title="在当前会话新建标签页" aria-label="新建标签页" disabled>＋</button>
+</nav>
 <form id="bar">
-<button type="button" data-step="-1" title="后退" disabled>←</button>
-<button type="button" data-step="1" title="前进" disabled>→</button>
-<button type="button" data-step="0" title="重新加载" disabled>↻</button>
-<input id="address" placeholder="输入网址或搜索" autocomplete="off" disabled>
-<button id="go" disabled>前往</button>
-<button type="button" id="toggle" disabled>接管浏览器</button>
+  <div class="grp">
+    <button type="button" class="icon-btn" data-step="-1" title="后退" aria-label="后退" disabled><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <button type="button" class="icon-btn" data-step="1" title="前进" aria-label="前进" disabled><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+    <button type="button" class="icon-btn" data-step="0" title="重新加载" aria-label="重新加载" disabled><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+  </div>
+  <div class="addr-wrap">
+    <input id="address" placeholder="输入网址或搜索" autocomplete="off" disabled>
+    <button type="button" id="copy-url" class="icon-btn" title="复制当前网址" aria-label="复制当前网址" disabled><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+  </div>
+  <button id="go" disabled>前往</button>
+  <button type="button" id="toggle" disabled>接管浏览器</button>
+  <select id="fps" title="帧率预设" aria-label="帧率预设">
+    <option value="">自动帧率</option>
+    <option value="15">15 fps</option>
+    <option value="5">5 fps</option>
+  </select>
+  <button type="button" id="reconnect" hidden>重连</button>
+  <button type="button" id="fs" class="icon-btn" title="全屏查看" aria-label="全屏查看"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button>
 </form>
-<main><span id="hint">选择一个浏览器，或新建独立会话</span><img id="screen" tabindex="0" draggable="false" hidden alt="远程浏览器画面"></main>
-<footer><span id="status" role="status">未连接</span><span id="err" role="alert"></span></footer>
+<main id="stage">
+  <canvas id="screen" hidden aria-label="远程浏览器画面"></canvas>
+  <textarea id="ime" aria-label="远程键盘输入" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+  <div id="overlay"><div class="empty-card"><span id="hint">选择一个浏览器，或新建独立会话</span><button type="button" id="empty-create">＋ 新建浏览器</button></div></div>
+</main>
+<footer>
+  <div class="grp"><span id="sdot" class="dot"></span><span id="status" role="status">未连接</span><span id="err" role="alert"></span></div>
+  <div class="tele"><span id="dim"></span><span id="fps-live"></span><span id="rtt"></span><button type="button" id="sid-chip" class="chip" hidden title="点击复制会话 ID"></button></div>
+</footer>
 </section>
 <dialog id="gate"><form id="login">
-<strong>连接 BrowserCloud</strong>
-<label for="token">管理员令牌</label>
-<input type="password" id="token" autocomplete="off" required>
-<small id="note">仅本次连接使用。断开后需重新输入。</small>
-<button>连接</button>
+  <strong>连接 BrowserCloud</strong>
+  <label for="token">管理员令牌</label>
+  <div class="pw-wrap"><input type="password" id="token" autocomplete="off" required><button type="button" id="eye" class="icon-btn" title="显示/隐藏令牌" aria-label="显示/隐藏令牌"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+  <small id="note">仅本次连接使用，不写入本地存储，断开后需重新输入。</small>
+  <button>连接</button>
 </form></dialog>
 <script>
 'use strict'
 const $=id=>document.getElementById(id)
-const api='/api/v1/lite/sessions', image=$('screen'), addr=$('address')
+const api='/api/v1/lite/sessions', canvas=$('screen'), ctx=canvas.getContext('2d'), addr=$('address'), ime=$('ime'), stage=$('stage')
 let token='', sid='', socket=null, selected='', tabs=[], sessions=[], held=false, occupied=false
-let limit=0, waiting=false, seq=0, generation=0, listing=0, retry, probe, drawable=false, frame=0
-const pending=new Map(), orders=new Map()
+let limit=0, waiting=false, seq=0, generation=0, listing=0, retry, probe, drawable=false, frameEpoch=0
+let decoding=false, pendingBlob=null, failStreak=0, retryMs=400, armedClose='', armTimer=0
+let isDown=false, dragBtn=null, dblClick=false, pointerOp=Promise.resolve(), moveBusy=false, queuedMove=null, wheelBusy=false, queuedWheel=null, composing=false
+const pending=new Map(), orders=new Map(), fpsStamps=[]
+const ERRS={CONTROL_BUSY:'会话正由 Agent 或其他窗口操作，请稍后再试',NO_HISTORY_ENTRY:'没有更多浏览记录',STALE_TAB:'标签页已变化，操作未执行',TAB_QUOTA:'已达标签页上限',LAST_TAB:'请保留至少一个标签页',TAB_ACTION_FAILED:'标签页操作未成功',TAKEOVER_REQUIRED:'请先点击“接管浏览器”再操作',INPUT_ACK_UNKNOWN:'输入确认超时，请核对页面状态'}
+const SPECIAL_KEYS=/^(Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|Insert|F[1-9]|F1[0-2])$/
+
 function error(text=''){ $('err').textContent=text }
+function b64url(str){
+  const bytes=new TextEncoder().encode(str)
+  let bin=''; for(const b of bytes)bin+=String.fromCharCode(b)
+  return btoa(bin).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+}
+function normalizeUrl(v){
+  return /^https?:\/\//i.test(v)?v:/^[^ ]+\.[^ ]+$/.test(v)?'https://'+v:'https://www.google.com/search?q='+encodeURIComponent(v)
+}
+function nextSessionName(){
+  const used=new Set(sessions.map(s=>s.displayName))
+  let n=1; while(used.has('浏览器 '+n))n++; return '浏览器 '+n
+}
 function render(){
   const ready=!!selected && socket?.readyState===1, enabled=ready && held && !waiting
   $('toggle').disabled=!ready||waiting
   $('toggle').classList.toggle('held',held)
   $('toggle').textContent=waiting?'处理中…':held?'交还 Agent':'接管浏览器'
+  stage.classList.toggle('held',enabled)
   $('add').disabled=!enabled||tabs.length>=limit
   addr.disabled=$('go').disabled=!enabled
+  $('copy-url').disabled=!tabs.find(t=>t.active)?.url
   for(const btn of document.querySelectorAll('[data-step]'))btn.disabled=!enabled
+  $('reconnect').hidden=!(sid && (!socket || socket.readyState>1))
+  $('sdot').className='dot'+(held?' idle':ready?' run':'')
   $('status').textContent=!sid?'未选择浏览器':!ready?'正在连接…':held?'本窗口操控中':occupied?'其他窗口操控中':'仅观看 · 点击接管后操作'
-  const strip=$('tabs')
-  const existing=new Map(Array.from(strip.children,row=>[row.dataset.id,row]))
+  const chip=$('sid-chip')
+  if(sid){chip.hidden=false;chip.textContent=sid}else{chip.hidden=true}
+  $('empty-create').hidden=!!sid
+  const strip=$('tabs'), existing=new Map(Array.from(strip.children,row=>[row.dataset.id,row]))
   for(const t of tabs){
     let row=existing.get(t.tab_id)
     if(!row){
@@ -101,12 +193,10 @@ function render(){
       row.dataset.id=t.tab_id
       const tab=document.createElement('button'), close=document.createElement('button')
       tab.onclick=()=>{if(selected!==t.tab_id)action('switch_tab',{tab_id:t.tab_id})}
-      close.className='close-tab'
-      close.textContent='×'
-      close.title='关闭标签页'
+      tab.onauxclick=e=>{if(e.button===1&&held&&!waiting&&selected&&socket?.readyState===1&&tabs.length>1){e.preventDefault();action('close_tab',{tab_id:t.tab_id})}}
+      close.className='close-tab'; close.textContent='×'; close.title='关闭标签页'
       close.onclick=()=>action('close_tab',{tab_id:t.tab_id})
-      row.append(tab,close)
-      strip.append(row)
+      row.append(tab,close); strip.append(row)
     }
     existing.delete(t.tab_id)
     const [tab,close]=row.children
@@ -121,25 +211,50 @@ function render(){
   for(const row of existing.values())row.remove()
 }
 function list(){
+  $('count').textContent=String(sessions.length)
   $('sessions').replaceChildren(...sessions.map(s=>{
-    const btn=document.createElement('button'), desc=document.createElement('small')
-    btn.textContent=s.displayName||'浏览器'
-    desc.textContent=[s.node,s.sessionId.slice(-6),s.state].filter(Boolean).join(' · ')
-    btn.append(desc)
+    const wrap=document.createElement('div'), btn=document.createElement('button'), top=document.createElement('div'), dot=document.createElement('span'), name=document.createElement('span'), desc=document.createElement('div'), meta=document.createElement('span'), close=document.createElement('button')
+    wrap.className='srow'+(s.sessionId===sid?' current':'')
+    wrap.setAttribute('role','listitem')
+    btn.className='sbtn'
     btn.setAttribute('aria-current',s.sessionId===sid)
     btn.onclick=()=>{if(!waiting && sid!==s.sessionId)select(s.sessionId)}
-    return btn
+    dot.className='dot'+(s.state==='RUNNING'?' run':s.state==='IDLE'?' idle':'')
+    name.className='sname'; name.textContent=s.displayName||'浏览器'
+    top.className='stop-row'; top.append(dot,name)
+    let host=''; if(s.currentUrl){try{host=new URL(s.currentUrl).host}catch{}}
+    desc.className='smeta'
+    meta.textContent=[s.node,s.sessionId.slice(-6),s.state,host].filter(Boolean).join(' · ')
+    desc.append(meta)
+    btn.append(top,desc)
+    close.className='sclose'+(armedClose===s.sessionId?' armed':'')
+    close.textContent=armedClose===s.sessionId?'确认':'×'
+    close.title='关闭并移除会话'
+    close.setAttribute('aria-label','关闭会话 '+(s.displayName||s.sessionId))
+    close.onclick=e=>{
+      e.stopPropagation()
+      if(armedClose!==s.sessionId){
+        armedClose=s.sessionId; clearTimeout(armTimer)
+        armTimer=setTimeout(()=>{if(armedClose===s.sessionId){armedClose='';list()}},3500)
+        list(); return
+      }
+      armedClose=''; clearTimeout(armTimer)
+      closeSession(s.sessionId)
+    }
+    wrap.append(btn,close)
+    return wrap
   }))
 }
-async function request(data){
+async function request(path,data){
   const init={headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(30000)}
   if(data){init.method='POST';init.headers['Content-Type']='application/json';init.body=JSON.stringify(data)}
-  const res=await fetch(api,init)
-  if(!res.ok)throw new Error(String(res.status))
+  const res=await fetch(path,init)
+  if(!res.ok){const e=new Error(String(res.status)); e.status=res.status; throw e}
   return res.json()
 }
 async function refresh(){
-  const n=++listing, result=await request()
+  if(!token)return
+  const n=++listing, result=await request(api)
   if(n!==listing)return
   sessions=result.sessions
   for(const id of orders.keys())if(!sessions.some(s=>s.sessionId===id))orders.delete(id)
@@ -147,65 +262,106 @@ async function refresh(){
   list()
   error(result.unavailable?.length?'部分节点不可用':'')
 }
+async function closeSession(id){
+  try{
+    if(id===sid && held)await action('release')
+    await request(api+'/'+encodeURIComponent(id)+'/close',{hibernate:false})
+    if(id===sid)select('')
+    await refresh()
+  }catch{error('关闭会话失败，请刷新确认状态')}
+}
 $('refresh').onclick=()=>refresh().catch(()=>error('刷新失败，请检查连接'))
-$('create').onclick=async()=>{
+$('start-toggle').onclick=()=>{
+  const open=$('start-wrap').classList.toggle('open')
+  $('start-toggle').setAttribute('aria-expanded',String(open))
+  if(open)$('start-url').focus()
+}
+async function createBrowser(){
   if(waiting)return
   const n=generation
-  $('create').disabled=true
+  $('create').disabled=$('empty-create').disabled=true
   try{
-    const {session}=await request({interactive:true,name:'浏览器 '+(sessions.length+1)})
+    const raw=$('start-url').value.trim(), body={interactive:true,name:nextSessionName()}
+    if(raw)body.start_url=normalizeUrl(raw)
+    const {session}=await request(api,body)
     if(n!==generation)return
-    ++listing
-    sessions.push(session)
-    select(session.sessionId)
+    ++listing; $('start-url').value=''
+    sessions.push(session); select(session.sessionId)
   }catch{error('创建未确认，请刷新列表核对容量和会话')}
-  finally{$('create').disabled=false}
+  finally{$('create').disabled=$('empty-create').disabled=false}
 }
+$('create').onclick=createBrowser
+$('empty-create').onclick=createBrowser
+
 function clearFrame(){
-  frame++
-  drawable=false
-  image.hidden=true
-  image.removeAttribute('src')
+  frameEpoch++; pendingBlob=null; drawable=false
+  canvas.hidden=true; $('overlay').hidden=false
+  ctx.clearRect(0,0,canvas.width,canvas.height)
+  fpsStamps.length=0; $('fps-live').textContent=''; $('dim').textContent=''
+}
+async function renderFrame(blob){
+  if(decoding){pendingBlob=blob;return}
+  decoding=true
+  const epoch=frameEpoch, ws=socket
+  try{
+    const bmp=await createImageBitmap(blob)
+    if(epoch===frameEpoch && ws===socket){
+      const resized=canvas.width!==bmp.width||canvas.height!==bmp.height
+      if(resized){canvas.width=bmp.width; canvas.height=bmp.height}
+      if(resized||!drawable)$('dim').textContent=bmp.width+'×'+bmp.height
+      ctx.drawImage(bmp,0,0)
+      canvas.hidden=false; $('overlay').hidden=true; drawable=true
+      const now=performance.now()
+      fpsStamps.push(now)
+      while(fpsStamps.length && now-fpsStamps[0]>1000)fpsStamps.shift()
+      $('fps-live').textContent=fpsStamps.length+' fps'
+    }
+    bmp.close()
+  }catch{}finally{
+    decoding=false
+    if(pendingBlob && epoch===frameEpoch && ws===socket){
+      const next=pendingBlob; pendingBlob=null; renderFrame(next)
+    }
+  }
 }
 function disconnect(){
-  generation++
-  clearTimeout(retry)
-  clearTimeout(probe)
+  generation++; clearTimeout(retry); clearTimeout(probe)
   if(socket){socket.close();socket=null}
   for(const finish of pending.values())finish(null)
   pending.clear()
-  tabs=[];selected='';addr.value=''
+  tabs=[]; selected=''; addr.value=''; isDown=false; dragBtn=null; dblClick=false; pointerOp=Promise.resolve()
+  moveBusy=false; queuedMove=null; wheelBusy=false; queuedWheel=null
+  ime.value=''; composing=false; $('rtt').textContent=''
   waiting=held=occupied=false
   clearFrame()
 }
 function select(id){
-  disconnect()
-  sid=id
-  list();render();error()
+  disconnect(); sid=id; list(); render(); error()
   $('hint').textContent=id?'等待远程画面…':'选择一个浏览器，或新建独立会话'
   if(!id)return
-  const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?format=jpeg',location.href)
+  const fps=$('fps').value
+  const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?format=jpeg'+(fps?'&fps='+fps:''),location.href)
   url.protocol=location.protocol==='https:'?'wss:':'ws:'
-  const auth=btoa(token).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
-  const ws=socket=new WebSocket(url,['lite-v1',auth])
+  const ws=socket=new WebSocket(url,['lite-v1',b64url(token)])
   const timer=setTimeout(()=>ws.close(),12000)
   ws.onopen=()=>{clearTimeout(timer);if(ws===socket)send('tabs')}
   ws.onclose=()=>{
     clearTimeout(timer)
     if(ws!==socket)return
-    disconnect();render();error('连接中断，正在重连')
-    retry=setTimeout(()=>select(id),2200)
+    failStreak++
+    disconnect(); render(); error('连接中断，正在重连…')
+    const wait=retryMs; retryMs=Math.min(5000,retryMs*2)
+    if(failStreak>=2){
+      refresh().catch(e=>{
+        if(e.status===401||e.status===403){clearTimeout(retry);token='';select('');$('gate').showModal()}
+      })
+    }
+    retry=setTimeout(()=>token&&sid===id&&select(id),wait)
   }
   ws.onmessage=e=>{
     if(ws!==socket)return
-    if(typeof e.data!=='string'){
-      const src=URL.createObjectURL(e.data), current=++frame
-      image.src=src
-      image.decode().then(()=>{
-        if(frame===current&&ws===socket){image.hidden=false;drawable=true;$('hint').textContent=''}
-      }).catch(()=>{}).finally(()=>URL.revokeObjectURL(src))
-      return
-    }
+    failStreak=0; retryMs=400
+    if(typeof e.data!=='string'){renderFrame(e.data);return}
     const msg=JSON.parse(e.data)
     if(msg.tabs){
       const changed=selected!==msg.activeTabId
@@ -214,43 +370,47 @@ function select(id){
       const order=orders.get(sid)||new Map()
       tabs=msg.tabs.sort((a,b)=>(order.get(a.tab_id)??Infinity)-(order.get(b.tab_id)??Infinity))
       orders.set(sid,new Map(tabs.map((t,i)=>[t.tab_id,i])))
-      occupied=msg.occupied;limit=msg.tabLimit
+      occupied=msg.occupied; limit=msg.tabLimit
       const url=tabs.find(t=>t.active)?.url
       if(changed||document.activeElement!==addr)addr.value=url==='about:blank'?'':url||''
       held=msg.control
       render()
       if(changed)$('tabs').querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'})
-    }else if(held!==msg.control||msg.occupied!==undefined&&occupied!==msg.occupied){
-      held=msg.control;occupied=msg.occupied??held;render()
+    }else if(held!==msg.control||(msg.occupied!==undefined&&occupied!==msg.occupied)){
+      held=msg.control; occupied=msg.occupied??held; render()
     }
     if(!msg.ok){
-      error(({NO_HISTORY_ENTRY:'没有更多浏览记录',STALE_TAB:'标签页已变化，操作未执行',TAB_QUOTA:'已达标签上限',LAST_TAB:'请保留一个标签页'})[msg.error]||'操作未确认，请核对页面')
+      error(ERRS[msg.error]||'操作未确认，请核对页面')
       if(msg.error==='STALE_TAB')send('tabs')
     }
     pending.get(msg.seq)?.(msg)
   }
 }
 function send(op,data={}){
-  const ws=socket,id=++seq
+  const ws=socket, id=++seq
   if(!ws||ws.readyState!==1)return Promise.resolve(null)
+  const t0=performance.now()
   return new Promise(resolve=>{
     const timer=setTimeout(()=>ws.close(),16000)
-    pending.set(id,msg=>{clearTimeout(timer);pending.delete(id);resolve(msg)})
+    pending.set(id,msg=>{
+      clearTimeout(timer); pending.delete(id)
+      if(op!=='tabs')$('rtt').textContent=Math.round(performance.now()-t0)+' ms'
+      resolve(msg)
+    })
     ws.send(JSON.stringify({op,seq:id,expected_tab:selected||undefined,...data}))
   })
 }
 function inspectSoon(){
-  const ws=socket
-  clearTimeout(probe)
+  const ws=socket; clearTimeout(probe)
   probe=setTimeout(()=>{if(ws===socket)send('tabs')},420)
 }
 async function action(op,data){
   if(waiting||!selected)return
   const ws=socket
-  waiting=true;error();render()
+  waiting=true; error(); render()
   const reply=await send(op,data)
   if(ws!==socket)return
-  waiting=false;render()
+  waiting=false; render()
   if(reply?.ok){
     if(op==='open_tab'){addr.focus();addr.select()}
     if(['navigate','history','release','takeover'].includes(op))inspectSoon()
@@ -259,53 +419,156 @@ async function action(op,data){
 for(const btn of document.querySelectorAll('[data-step]'))btn.onclick=()=>action('history',{delta:Number(btn.dataset.step)})
 $('toggle').onclick=()=>action(held?'release':'takeover')
 $('add').onclick=()=>action('open_tab')
+$('fps').onchange=()=>{if(sid)select(sid)}
+$('reconnect').onclick=()=>{if(sid){retryMs=400;select(sid)}}
+$('nav-toggle').onclick=()=>document.body.classList.toggle('collapsed')
+$('fs').onclick=()=>document.fullscreenElement?document.exitFullscreen().catch(()=>{}):document.querySelector('section').requestFullscreen?.().catch(()=>{})
+$('copy-url').onclick=()=>navigator.clipboard?.writeText(tabs.find(t=>t.active)?.url||'').catch(()=>{})
+$('sid-chip').onclick=()=>navigator.clipboard?.writeText(sid).catch(()=>{})
 addr.onfocus=()=>addr.select()
 $('bar').onsubmit=e=>{
   e.preventDefault()
   const v=addr.value.trim()
   if(!v||!held)return
   addr.blur()
-  const url=/^https?:\/\//i.test(v)?v:/^[^ ]+\.[^ ]+$/.test(v)?'https://'+v:'https://www.google.com/search?q='+encodeURIComponent(v)
-  action('navigate',{url})
+  action('navigate',{url:normalizeUrl(v)})
 }
-function canInput(){return held&&drawable&&!waiting&&selected}
-image.onclick=e=>{
+
+function canInput(){return held&&drawable&&!waiting&&!!selected}
+function mapPoint(e){
+  if(!canvas.width||!canvas.height)return null
+  const r=canvas.getBoundingClientRect(), scale=Math.min(r.width/canvas.width,r.height/canvas.height)
+  const x=Math.floor((e.clientX-r.left-r.width/2)/scale+canvas.width/2)
+  const y=Math.floor((e.clientY-r.top-r.height/2)/scale+canvas.height/2)
+  return (x>=0&&x<canvas.width&&y>=0&&y<canvas.height)?{x,y}:null
+}
+function flushMove(){
+  if(moveBusy||!queuedMove||!canInput())return
+  const pt=queuedMove, ws=socket, tab=selected; queuedMove=null; moveBusy=true
+  send('move',pt).finally(()=>{moveBusy=false;if(ws===socket&&tab===selected)flushMove()})
+}
+function flushWheel(){
+  if(wheelBusy||!queuedWheel||!canInput())return
+  const d=queuedWheel, ws=socket, tab=selected; queuedWheel=null
+  if(!d.dx&&!d.dy)return
+  wheelBusy=true
+  send('wheel',{dx:Math.max(-2000,Math.min(2000,d.dx)),dy:Math.max(-2000,Math.min(2000,d.dy))})
+    .finally(()=>{wheelBusy=false;if(ws===socket&&tab===selected)flushWheel()})
+}
+function placeIme(e){
+  const r=stage.getBoundingClientRect()
+  ime.style.left=Math.max(0,Math.min(r.width-4,e.clientX-r.left))+'px'
+  ime.style.top=Math.max(0,Math.min(r.height-20,e.clientY-r.top))+'px'
+  ime.focus({preventScroll:true})
+}
+canvas.oncontextmenu=e=>{if(held)e.preventDefault()}
+canvas.onpointerdown=e=>{
+  if(!held&&drawable&&selected){
+    const t=$('toggle'); t.classList.add('nudge'); setTimeout(()=>t.classList.remove('nudge'),600); return
+  }
+  const pt=mapPoint(e)
+  if(!canInput()||!pt)return
+  e.preventDefault(); placeIme(e)
+  if(dragBtn!==null)return
+  const btn=e.button===1?1:e.button===2?2:0
+  try{canvas.setPointerCapture(e.pointerId)}catch{}
+  dragBtn=btn
+  if(btn===0&&e.detail===2){
+    dblClick=true
+    pointerOp=pointerOp.then(()=>canInput()&&send('click',{...pt,button:0,click_count:2}))
+    inspectSoon()
+    return
+  }
+  dblClick=false
+  queuedMove=null
+  pointerOp=pointerOp.then(async()=>{
+    if(!canInput())return
+    const r=await send('move',pt)
+    if(r?.ok&&canInput()){const d=await send('down',{button:btn});if(d?.ok)isDown=true}
+  })
+}
+canvas.onpointermove=e=>{
   if(!canInput())return
-  const rect=image.getBoundingClientRect(),scale=Math.min(rect.width/image.naturalWidth,rect.height/image.naturalHeight)
-  const x=Math.floor((e.clientX-rect.left-rect.width/2)/scale+image.naturalWidth/2)
-  const y=Math.floor((e.clientY-rect.top-rect.height/2)/scale+image.naturalHeight/2)
-  if(x>=0&&x<image.naturalWidth&&y>=0&&y<image.naturalHeight){image.focus();send('click',{x,y});inspectSoon()}
+  const pt=mapPoint(e)
+  if(!pt)return
+  queuedMove=pt; flushMove()
 }
-let wheel
-image.onwheel=e=>{
+function finishPointer(e){
+  if(dragBtn===null)return
+  const btn=dragBtn; dragBtn=null
+  if(e?.pointerId!==undefined){try{canvas.releasePointerCapture(e.pointerId)}catch{}}
+  if(dblClick){dblClick=false;isDown=false;return}
+  pointerOp=pointerOp.then(async()=>{
+    if(isDown){isDown=false;if(canInput()){await send('up',{button:btn});inspectSoon()}}
+  })
+}
+canvas.onpointerup=finishPointer
+canvas.onpointercancel=finishPointer
+window.onblur=()=>finishPointer()
+canvas.onwheel=e=>{
   if(!canInput())return
   e.preventDefault()
-  if(!wheel){
-    const ws=socket,tab=selected
-    wheel={dx:0,dy:0}
-    requestAnimationFrame(()=>{const d=wheel;wheel=null;if(canInput()&&ws===socket&&tab===selected)send('wheel',d)})
-  }
-  wheel.dx+=Math.round(e.deltaX);wheel.dy+=Math.round(e.deltaY)
+  if(!queuedWheel)queuedWheel={dx:0,dy:0}
+  queuedWheel.dx+=Math.round(e.deltaX); queuedWheel.dy+=Math.round(e.deltaY)
+  flushWheel()
 }
-image.onpaste=e=>{if(canInput())send('text',{text:e.clipboardData.getData('text/plain')})}
-image.onkeydown=e=>{
-  if(!canInput()||e.metaKey||e.ctrlKey||e.isComposing)return
-  const key=e.key
-  e.preventDefault()
-  if(key.length===1)send('text',{text:key})
-  else if(/^(Enter|Tab|Escape|Backspace|Delete|Arrow.*)$/.test(key)){
-    send('key_down',{key});send('key_up',{key});if(key==='Enter')inspectSoon()
+async function sendChunks(text){
+  const norm=text.replace(/\r\n?/g,'\n')
+  if(!norm)return
+  const cps=Array.from(norm)
+  for(let i=0;i<cps.length;i+=2000){
+    if(!canInput())break
+    await send('text',{text:cps.slice(i,i+2000).join('')})
   }
+}
+ime.oncompositionstart=()=>{composing=true}
+ime.oncompositionend=e=>{
+  composing=false; const data=e.data||ime.value; ime.value=''
+  if(canInput()&&data)sendChunks(data)
+}
+ime.oninput=e=>{
+  if(composing||e.isComposing||!ime.value)return
+  const data=ime.value; ime.value=''
+  if(canInput())sendChunks(data)
+}
+ime.onpaste=e=>{
+  if(!canInput())return
+  e.preventDefault()
+  sendChunks(e.clipboardData.getData('text/plain'))
+}
+ime.onkeydown=e=>{
+  if(!canInput()||e.isComposing||composing||e.keyCode===229)return
+  const k=e.key
+  if((e.ctrlKey||e.metaKey)&&k.toLowerCase()==='v')return
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&/^[acxzy]$/i.test(k)){
+    e.preventDefault()
+    const mod=e.metaKey?'Meta':'Control', ch=k.toLowerCase()
+    send('key_down',{key:mod}); send('key_down',{key:ch}); send('key_up',{key:ch}); send('key_up',{key:mod})
+    return
+  }
+  if(SPECIAL_KEYS.test(k)){
+    e.preventDefault()
+    const mods=[]; if(e.shiftKey)mods.push('Shift'); if(e.altKey)mods.push('Alt')
+    for(const m of mods)send('key_down',{key:m})
+    send('key_down',{key:k}); send('key_up',{key:k})
+    for(const m of mods.reverse())send('key_up',{key:m})
+    if(k==='Enter')inspectSoon()
+    return
+  }
+}
+
+$('eye').onclick=()=>{
+  const i=$('token'); i.type=i.type==='password'?'text':'password'; i.focus()
 }
 $('logout').onclick=()=>{++listing;orders.clear();token='';sessions=[];select('');$('gate').showModal()}
 $('login').onsubmit=async e=>{
   e.preventDefault()
   if(!isSecureContext){$('note').textContent='请使用 HTTPS 或本机安全隧道';return}
-  token=$('token').value.trim()
-  $('token').value=''
+  token=$('token').value.trim(); $('token').value=''
   try{await refresh();$('gate').close()}
   catch{token='';$('note').textContent='连接失败，请检查地址和令牌'}
 }
+setInterval(()=>{if(token&&document.visibilityState==='visible'&&!waiting)refresh().catch(()=>{})},15000)
 $('gate').oncancel=e=>e.preventDefault()
 $('gate').showModal()
 window.onpagehide=()=>{token='';disconnect()}

@@ -28,11 +28,28 @@ pub enum InputKey {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
     Character(String),
 }
 
 /// 输入账本。
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct InputLedger {
     pub pressed_keys: HashSet<InputKey>,
     pub pressed_buttons: HashSet<u8>,
@@ -110,7 +127,7 @@ pub trait DesktopInput: Send + Sync {
 struct CdpTarget {
     #[serde(rename = "type")]
     target_type: String,
-    web_socket_debugger_url: String,
+    web_socket_debugger_url: Option<String>,
 }
 
 type WsStream =
@@ -152,23 +169,51 @@ impl CdpDesktopInput {
     }
 
     pub async fn connect(cdp_endpoint: &str) -> anyhow::Result<Self> {
+        let parsed = reqwest::Url::parse(cdp_endpoint)
+            .map_err(|_| anyhow::anyhow!("CDP endpoint URL is invalid"))?;
         anyhow::ensure!(
-            cdp_endpoint.starts_with("http://127.0.0.1:")
-                || cdp_endpoint.starts_with("http://localhost:"),
+            parsed.scheme() == "http"
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.host_str().is_some_and(Self::is_loopback_host),
             "CDP endpoint must use the Browser Node loopback interface"
         );
         let endpoint = cdp_endpoint.trim_end_matches('/');
-        let response = Self::loopback_http_client()?
-            .get(format!("{endpoint}/json/list"))
-            .send()
-            .await?
-            .error_for_status()?;
-        let targets: Vec<CdpTarget> = response.json().await?;
-        let websocket_url = targets
-            .into_iter()
-            .find(|target| target.target_type == "page")
-            .map(|target| target.web_socket_debugger_url)
-            .ok_or_else(|| anyhow::anyhow!("CDP has no page target"))?;
+        let client = Self::loopback_http_client()?;
+        let list_url = format!("{endpoint}/json/list");
+        let mut websocket_url = None;
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match client.get(&list_url).send().await {
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok_resp) => match ok_resp.json::<Vec<CdpTarget>>().await {
+                        Ok(targets) => {
+                            if let Some(ws) = targets.into_iter().find_map(|target| {
+                                (target.target_type == "page")
+                                    .then_some(target.web_socket_debugger_url)
+                                    .flatten()
+                            }) {
+                                websocket_url = Some(ws);
+                                break;
+                            }
+                            last_err = Some(anyhow::anyhow!("CDP has no page target"));
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
+            if attempt < 4 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+        let websocket_url = match websocket_url {
+            Some(ws) => ws,
+            None => {
+                return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("CDP has no page target")))
+            }
+        };
         Self::require_loopback_websocket(&websocket_url)?;
         Ok(Self {
             websocket_url: Arc::new(RwLock::new(websocket_url)),
@@ -178,17 +223,16 @@ impl CdpDesktopInput {
         })
     }
 
-    /// Rebind structured Agent input to the Browser-level active Page Target.
-    ///
-    /// Pending modifiers/buttons are released on the previous Page before the switch so a tab
-    /// transition cannot strand input state in either renderer. The monotonically increasing
-    /// sequence ledger is intentionally retained across tabs.
     pub async fn rebind(&self, websocket_url: &str) -> anyhow::Result<()> {
         Self::require_loopback_websocket(websocket_url)?;
+        let mut ledger = self.ledger.lock().await;
         if self.websocket_url.read().await.as_str() == websocket_url {
             return Ok(());
         }
-        self.release_all().await?;
+        if let Err(err) = self.release_locked(&mut ledger).await {
+            tracing::warn!(error = %err, "Failed to release input on previous tab during rebind; resetting ledger");
+            ledger.release_all();
+        }
         *self.connection.lock().await = None;
         *self.websocket_url.write().await = websocket_url.to_owned();
         Ok(())
@@ -200,34 +244,30 @@ impl CdpDesktopInput {
         self.mark_activity().await;
     }
 
+    fn is_loopback_host(host: &str) -> bool {
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        bare.eq_ignore_ascii_case("localhost")
+            || bare
+                .parse::<std::net::IpAddr>()
+                .map(|address| address.is_loopback())
+                .unwrap_or(false)
+    }
+
     fn require_loopback_websocket(websocket_url: &str) -> anyhow::Result<()> {
         let url = reqwest::Url::parse(websocket_url)?;
         anyhow::ensure!(url.scheme() == "ws", "CDP websocket must use ws");
         let host = url
             .host_str()
             .ok_or_else(|| anyhow::anyhow!("CDP websocket host is unavailable"))?;
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .map(|address| address.is_loopback())
-                .unwrap_or(false);
-        anyhow::ensure!(loopback, "CDP websocket must use the Browser Node loopback");
+        anyhow::ensure!(
+            Self::is_loopback_host(host),
+            "CDP websocket must use the Browser Node loopback"
+        );
         Ok(())
     }
 
     pub async fn ledger_snapshot(&self) -> InputLedger {
-        let ledger = self.ledger.lock().await;
-        InputLedger {
-            pressed_keys: ledger.pressed_keys.clone(),
-            pressed_buttons: ledger.pressed_buttons.clone(),
-            active_drag: ledger.active_drag,
-            last_sequence: ledger.last_sequence,
-            pointer_x: ledger.pointer_x,
-            pointer_y: ledger.pointer_y,
-            active_touch: ledger.active_touch,
-            touch_x: ledger.touch_x,
-            touch_y: ledger.touch_y,
-        }
+        self.ledger.lock().await.clone()
     }
 
     /// Dispatch one atomic Chromium mouse click with an explicit click count.
@@ -330,6 +370,23 @@ impl CdpDesktopInput {
             InputKey::ArrowDown => Ok("ArrowDown".into()),
             InputKey::ArrowLeft => Ok("ArrowLeft".into()),
             InputKey::ArrowRight => Ok("ArrowRight".into()),
+            InputKey::Home => Ok("Home".into()),
+            InputKey::End => Ok("End".into()),
+            InputKey::PageUp => Ok("PageUp".into()),
+            InputKey::PageDown => Ok("PageDown".into()),
+            InputKey::Insert => Ok("Insert".into()),
+            InputKey::F1 => Ok("F1".into()),
+            InputKey::F2 => Ok("F2".into()),
+            InputKey::F3 => Ok("F3".into()),
+            InputKey::F4 => Ok("F4".into()),
+            InputKey::F5 => Ok("F5".into()),
+            InputKey::F6 => Ok("F6".into()),
+            InputKey::F7 => Ok("F7".into()),
+            InputKey::F8 => Ok("F8".into()),
+            InputKey::F9 => Ok("F9".into()),
+            InputKey::F10 => Ok("F10".into()),
+            InputKey::F11 => Ok("F11".into()),
+            InputKey::F12 => Ok("F12".into()),
             InputKey::Character(value) => {
                 anyhow::ensure!(
                     !value.is_empty() && value.chars().count() <= 32,
@@ -351,6 +408,10 @@ impl CdpDesktopInput {
             "modifiers": modifiers,
         });
         let physical_key = match key {
+            InputKey::Shift => Some(("ShiftLeft", 16)),
+            InputKey::Control => Some(("ControlLeft", 17)),
+            InputKey::Alt => Some(("AltLeft", 18)),
+            InputKey::Meta => Some(("MetaLeft", 91)),
             InputKey::Enter => Some(("Enter", 13)),
             InputKey::Tab => Some(("Tab", 9)),
             InputKey::Escape => Some(("Escape", 27)),
@@ -360,16 +421,40 @@ impl CdpDesktopInput {
             InputKey::ArrowDown => Some(("ArrowDown", 40)),
             InputKey::ArrowLeft => Some(("ArrowLeft", 37)),
             InputKey::ArrowRight => Some(("ArrowRight", 39)),
+            InputKey::Home => Some(("Home", 36)),
+            InputKey::End => Some(("End", 35)),
+            InputKey::PageUp => Some(("PageUp", 33)),
+            InputKey::PageDown => Some(("PageDown", 34)),
+            InputKey::Insert => Some(("Insert", 45)),
+            InputKey::F1 => Some(("F1", 112)),
+            InputKey::F2 => Some(("F2", 113)),
+            InputKey::F3 => Some(("F3", 114)),
+            InputKey::F4 => Some(("F4", 115)),
+            InputKey::F5 => Some(("F5", 116)),
+            InputKey::F6 => Some(("F6", 117)),
+            InputKey::F7 => Some(("F7", 118)),
+            InputKey::F8 => Some(("F8", 119)),
+            InputKey::F9 => Some(("F9", 120)),
+            InputKey::F10 => Some(("F10", 121)),
+            InputKey::F11 => Some(("F11", 122)),
+            InputKey::F12 => Some(("F12", 123)),
+            InputKey::Character(v) if v == " " => Some(("Space", 32)),
             _ => None,
         };
         if let Some((code, virtual_key_code)) = physical_key {
             params["code"] = serde_json::json!(code);
             params["windowsVirtualKeyCode"] = serde_json::json!(virtual_key_code);
-            params["nativeVirtualKeyCode"] = serde_json::json!(virtual_key_code);
         }
         if event_type == "keyDown" {
-            if let InputKey::Character(value) = key {
-                params["text"] = serde_json::json!(value);
+            match key {
+                InputKey::Enter => {
+                    params["text"] = serde_json::json!("\r");
+                    params["unmodifiedText"] = serde_json::json!("\r");
+                }
+                InputKey::Character(value) if (modifiers & (2 | 4)) == 0 => {
+                    params["text"] = serde_json::json!(value);
+                }
+                _ => {}
             }
         }
         Ok(params)
@@ -425,10 +510,14 @@ impl CdpDesktopInput {
         // Taking the connection also discards it on cancellation.
         let mut active = match connection.take() {
             Some(mut active) if active.url == websocket_url => {
-                if matches!(
-                    active.stream.next().now_or_never(),
-                    Some(None | Some(Err(_) | Ok(Message::Close(_))))
-                ) {
+                let mut dead = false;
+                while let Some(item) = active.stream.next().now_or_never() {
+                    if matches!(item, None | Some(Err(_) | Ok(Message::Close(_)))) {
+                        dead = true;
+                        break;
+                    }
+                }
+                if dead {
                     Self::open_socket(websocket_url).await?
                 } else {
                     active
@@ -498,38 +587,76 @@ impl CdpDesktopInput {
     }
 
     async fn release_locked(&self, ledger: &mut InputLedger) -> anyhow::Result<()> {
+        let mut first_err: Option<anyhow::Error> = None;
         for key in ledger.pressed_keys.clone() {
-            self.send(
-                "Input.dispatchKeyEvent",
-                Self::key_event_params(&key, "keyUp", 0)?,
-            )
-            .await?;
+            match Self::key_event_params(&key, "keyUp", 0) {
+                Ok(params) => match self.send("Input.dispatchKeyEvent", params).await {
+                    Ok(()) => {
+                        ledger.release_key(&key);
+                    }
+                    Err(e) => {
+                        first_err.get_or_insert(e);
+                    }
+                },
+                Err(e) => {
+                    ledger.release_key(&key);
+                    first_err.get_or_insert(e);
+                }
+            }
         }
         for button in ledger.pressed_buttons.clone() {
-            self.send(
-                "Input.dispatchMouseEvent",
-                serde_json::json!({
-                    "type": "mouseReleased",
-                    "x": ledger.pointer_x,
-                    "y": ledger.pointer_y,
-                    "button": Self::button_name(button)?,
-                    "buttons": 0,
-                    "clickCount": 0,
-                    "modifiers": 0
-                }),
-            )
-            .await?;
+            match Self::button_name(button) {
+                Ok(name) => match self
+                    .send(
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({
+                            "type": "mouseReleased",
+                            "x": ledger.pointer_x,
+                            "y": ledger.pointer_y,
+                            "button": name,
+                            "buttons": 0,
+                            "clickCount": 0,
+                            "modifiers": 0
+                        }),
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        ledger.release_button(button);
+                    }
+                    Err(e) => {
+                        first_err.get_or_insert(e);
+                    }
+                },
+                Err(e) => {
+                    ledger.release_button(button);
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        if ledger.pressed_buttons.is_empty() {
+            ledger.active_drag = false;
         }
         if ledger.active_touch {
-            self.send(
-                "Input.dispatchTouchEvent",
-                serde_json::json!({"type": "touchEnd", "touchPoints": []}),
-            )
-            .await?;
+            match self
+                .send(
+                    "Input.dispatchTouchEvent",
+                    serde_json::json!({"type": "touchEnd", "touchPoints": []}),
+                )
+                .await
+            {
+                Ok(()) => {
+                    ledger.active_touch = false;
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
         }
-        ledger.release_all();
-        ledger.active_touch = false;
         self.mark_activity().await;
+        if let Some(err) = first_err {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -859,7 +986,7 @@ mod tests {
             assert_eq!(params["key"], "Enter");
             assert_eq!(params["code"], "Enter");
             assert_eq!(params["windowsVirtualKeyCode"], 13);
-            assert_eq!(params["nativeVirtualKeyCode"], 13);
+            assert!(params.get("nativeVirtualKeyCode").is_none());
         }
     }
 
@@ -1201,5 +1328,40 @@ mod tests {
         assert!(!CdpDesktopInput::validate_sequence(&ledger, 10).unwrap());
         assert!(CdpDesktopInput::validate_sequence(&ledger, 9).is_err());
         assert!(CdpDesktopInput::validate_sequence(&ledger, 11).unwrap());
+    }
+
+    #[tokio::test]
+    async fn validates_loopback_urls_and_extended_key_params() {
+        assert!(CdpDesktopInput::connect("http://127.0.0.1:9222@evil.com")
+            .await
+            .is_err());
+        assert!(
+            CdpDesktopInput::require_loopback_websocket("ws://[::1]:9222/devtools/page/1").is_ok()
+        );
+
+        let ctrl_a =
+            CdpDesktopInput::key_event_params(&InputKey::Character("a".into()), "keyDown", 2)
+                .unwrap();
+        assert!(ctrl_a.get("text").is_none());
+
+        let home = CdpDesktopInput::key_event_params(&InputKey::Home, "keyDown", 0).unwrap();
+        assert_eq!(home["code"], "Home");
+        assert_eq!(home["windowsVirtualKeyCode"], 36);
+
+        let f5 = CdpDesktopInput::key_event_params(&InputKey::F5, "keyDown", 0).unwrap();
+        assert_eq!(f5["code"], "F5");
+        assert_eq!(f5["windowsVirtualKeyCode"], 116);
+
+        let shift = CdpDesktopInput::key_event_params(&InputKey::Shift, "keyDown", 0).unwrap();
+        assert_eq!(shift["code"], "ShiftLeft");
+        assert_eq!(shift["windowsVirtualKeyCode"], 16);
+        assert!(shift.get("nativeVirtualKeyCode").is_none());
+
+        let space =
+            CdpDesktopInput::key_event_params(&InputKey::Character(" ".into()), "keyDown", 0)
+                .unwrap();
+        assert_eq!(space["code"], "Space");
+        assert_eq!(space["windowsVirtualKeyCode"], 32);
+        assert_eq!(space["text"], " ");
     }
 }

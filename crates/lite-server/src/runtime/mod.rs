@@ -63,15 +63,24 @@ pub(crate) struct ActiveOpGuard {
 
 impl Drop for ActiveOpGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.in_flight.lock() {
+        let became_idle = if let Ok(mut map) = self.in_flight.lock() {
             if let Some(count) = map.get_mut(&self.session_id) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     map.remove(&self.session_id);
+                    true
+                } else {
+                    false
                 }
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if became_idle {
+            let _ = self.store.touch_session_activity(&self.session_id, None);
         }
-        let _ = self.store.touch_session_activity(&self.session_id, None);
     }
 }
 
@@ -371,7 +380,7 @@ impl LiteRuntime {
             ))),
             sys: Arc::new(Mutex::new(sysinfo::System::new_with_specifics(
                 sysinfo::RefreshKind::nothing()
-                    .with_memory(sysinfo::MemoryRefreshKind::everything()),
+                    .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
             ))),
             events: Arc::new(EventBus::new()),
             metrics: Arc::new(LiteMetrics::default()),
@@ -745,8 +754,8 @@ impl LiteRuntime {
         };
 
         // Pre-flight running-quota, single-writer, and node capacity checks when starting immediately.
-        if params.start {
-            let _cap = self.capacity_lock.lock().await;
+        let _cap = if params.start {
+            let cap = self.capacity_lock.lock().await;
             let token_running = self.store.count_running_sessions_for_token(
                 &caller.token_id,
                 &caller.agent_id,
@@ -767,7 +776,10 @@ impl LiteRuntime {
                 total_running < self.config.max_sessions,
                 "NODE_MAX_SESSIONS_REACHED"
             );
-        }
+            Some(cap)
+        } else {
+            None
+        };
 
         let initial_state = if params.start {
             "CREATING"
@@ -791,6 +803,7 @@ impl LiteRuntime {
             last_activity_at: now,
         };
         self.store.insert_session(&record)?;
+        drop(_cap);
         self.store.record_audit(
             &caller.agent_id,
             Some(&session_id),
@@ -895,6 +908,7 @@ impl LiteRuntime {
         drop(_prof_guard);
         drop(prof_lock);
         if !params.hibernate {
+            self.collector.forget_session(session_id).await;
             self.prune_idle_session_locks().await;
         }
         Ok(json!({
@@ -1077,7 +1091,6 @@ impl LiteRuntime {
         if let Ok(mut map) = self.in_flight_ops.lock() {
             *map.entry(session_id.to_owned()).or_insert(0) += 1;
         }
-        let _ = self.store.touch_session_activity(session_id, None);
         ActiveOpGuard {
             session_id: session_id.to_owned(),
             in_flight: self.in_flight_ops.clone(),
@@ -1288,13 +1301,14 @@ impl LiteRuntime {
             self.collector
                 .register_runtime(&record.session_id, &cdp_endpoint)
                 .await?;
-            let _ = self
-                .collector
-                .start_native_dialog_monitor(&record.session_id)
-                .await;
-            let input = Arc::new(CdpDesktopInput::connect(&cdp_endpoint).await?);
-            let files =
-                Arc::new(files::Transfers::start(&self.config.data_dir, &cdp_endpoint).await?);
+            let (_, input_res, files_res) = tokio::join!(
+                self.collector
+                    .start_native_dialog_monitor(&record.session_id),
+                CdpDesktopInput::connect(&cdp_endpoint),
+                files::Transfers::start(&self.config.data_dir, &cdp_endpoint),
+            );
+            let input = Arc::new(input_res?);
+            let files = Arc::new(files_res?);
 
             {
                 let mut live = self.live.lock().await;
@@ -1347,7 +1361,7 @@ impl LiteRuntime {
             (session_id.to_owned(), None)
         };
         self.collector.unregister_runtime(session_id).await;
-        self.supervisor.stop(&runtime_key).await?;
+        let stop_err = self.supervisor.stop(&runtime_key).await.err();
         if let Some((warm_profile_dir, target_profile_dir, warm_cache_dir)) = warm_handoff {
             if warm_profile_dir.exists() {
                 if let Some(parent) = target_profile_dir.parent() {
@@ -1371,6 +1385,9 @@ impl LiteRuntime {
                     .store
                     .update_session_state(session_id, "HIBERNATED", None);
             }
+        }
+        if let Some(err) = stop_err {
+            return Err(err);
         }
         Ok(())
     }

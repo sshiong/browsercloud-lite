@@ -59,21 +59,54 @@ impl LiteRuntime {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Tabs,
-    OpenTab { url: Option<String> },
-    SwitchTab { tab_id: String },
-    CloseTab { tab_id: String },
-    Navigate { url: String },
-    History { delta: i32 },
+    OpenTab {
+        url: Option<String>,
+    },
+    SwitchTab {
+        tab_id: String,
+    },
+    CloseTab {
+        tab_id: String,
+    },
+    Navigate {
+        url: String,
+    },
+    History {
+        delta: i32,
+    },
     Takeover,
     Release,
-    Move { x: i32, y: i32 },
-    Down { button: u8 },
-    Up { button: u8 },
-    Click { x: Option<i32>, y: Option<i32> },
-    KeyDown { key: String },
-    KeyUp { key: String },
-    Text { text: String },
-    Wheel { dx: i32, dy: i32 },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Down {
+        button: u8,
+    },
+    Up {
+        button: u8,
+    },
+    Click {
+        x: Option<i32>,
+        y: Option<i32>,
+        #[serde(default)]
+        button: Option<u8>,
+        #[serde(default)]
+        click_count: Option<u8>,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
+    Text {
+        text: String,
+    },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
 }
 
 impl LiteRuntime {
@@ -178,8 +211,16 @@ async fn dispatch(
             ensure!(ledger.pressed_buttons.contains(&button), "BUTTON_NOT_DOWN");
             input.mouse_up(button, seq).await?
         }
-        Command::Click { x, y } => {
+        Command::Click {
+            x,
+            y,
+            button,
+            click_count,
+        } => {
             ensure!(ledger.pressed_buttons.is_empty(), "DRAG_IN_PROGRESS");
+            let btn = button.unwrap_or(0);
+            let count = click_count.unwrap_or(1);
+            ensure!(btn <= 2 && matches!(count, 1 | 2), "INVALID_CLICK");
             let moved = match (x, y) {
                 (Some(x), Some(y)) if (x, y) == (ledger.pointer_x, ledger.pointer_y) => 0,
                 (Some(x), Some(y)) if (0..16384).contains(&x) && (0..16384).contains(&y) => {
@@ -189,7 +230,7 @@ async fn dispatch(
                 (None, None) => 0,
                 _ => bail!("INVALID_POINT"),
             };
-            input.mouse_click(0, 1, seq + moved).await?;
+            input.mouse_click(btn, count, seq + moved).await?;
         }
         Command::KeyDown { key } => input.key_down(actions::parse_input_key(&key)?, seq).await?,
         Command::KeyUp { key } => input.key_up(actions::parse_input_key(&key)?, seq).await?,
@@ -263,9 +304,28 @@ fn subscribe(live: &mut LiveSessionState, url: &str) -> watch::Receiver<Latest> 
     });
     let url = url.to_owned();
     tokio::spawn(async move {
-        let _ = capture(&url, tx).await;
+        if let Err(err) = capture(&url, tx).await {
+            tracing::debug!(error = %err, "screencast capture ended");
+        }
     });
     rx
+}
+
+#[derive(Deserialize)]
+struct ScreencastMsg {
+    method: Option<String>,
+    error: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    params: ScreencastParams,
+}
+
+#[derive(Default, Deserialize)]
+struct ScreencastParams {
+    data: Option<String>,
+    #[serde(default)]
+    metadata: Value,
+    #[serde(rename = "sessionId")]
+    session_id: Option<i64>,
 }
 
 async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
@@ -281,27 +341,36 @@ async fn capture(url: &str, tx: Arc<watch::Sender<Latest>>) -> Result<()> {
             _=tx.closed()=>break,
             msg=cdp.next()=>msg,
         };
-        let Some(Ok(Wire::Text(s))) = msg else { break };
-        let mut v: Value = serde_json::from_str(&s)?;
-        ensure!(v.get("error").is_none(), "SCREEN_FAILED");
-        if v["method"] != "Page.screencastFrame" {
+        let s = match msg {
+            Some(Ok(Wire::Text(s))) => s,
+            Some(Ok(Wire::Ping(_) | Wire::Pong(_))) => continue,
+            _ => break,
+        };
+        let v: ScreencastMsg = serde_json::from_str(&s)?;
+        ensure!(v.error.is_none(), "SCREEN_FAILED");
+        if v.method.as_deref() != Some("Page.screencastFrame") {
             continue;
         }
-        let p = &mut v["params"];
-        id += 1;
-        timeout(Duration::from_secs(1),cdp.send(Wire::Text(json!({"id":id,"method":"Page.screencastFrameAck","params":{"sessionId":p["sessionId"]}}).to_string()))).await??;
-        let Value::String(data) = p["data"].take() else {
+        let (Some(data), Some(session_id)) = (v.params.data, v.params.session_id) else {
             break;
         };
+        id += 1;
         let frame = Frame {
             data,
-            metadata: p["metadata"].take(),
+            metadata: v.params.metadata,
             text: OnceLock::new(),
             bytes: OnceLock::new(),
         };
         if tx.send(Some(Arc::new(frame))).is_err() {
             break;
         }
+        timeout(
+            Duration::from_secs(1),
+            cdp.send(Wire::Text(format!(
+                r#"{{"id":{id},"method":"Page.screencastFrameAck","params":{{"sessionId":{session_id}}}}}"#
+            ))),
+        )
+        .await??;
     }
     let _ = timeout(
         Duration::from_millis(500),
@@ -375,11 +444,11 @@ pub(crate) async fn upgrade(
     if !options.valid() {
         return axum::http::StatusCode::BAD_REQUEST.into_response();
     }
-    let active = rt.begin_active_op(&id);
     let mut url = match rt.active_page_ws_for_agent(&caller, &id).await {
         Ok(v) => v,
         Err(e) => return map_runtime_error(e).into_response(),
     };
+    let active = rt.begin_active_op(&id);
     let (control, human, input, frames, changes) = match rt.live.lock().await.get_mut(&id) {
         Some(s) => (
             s.control.clone(),
@@ -393,18 +462,23 @@ pub(crate) async fn upgrade(
     let serve = move |client: WebSocket| async move {
         let _guard = active;
         let (sink, mut source) = client.split();
-        let (tx, replies) = mpsc::channel(32);
+        let (tx, replies) = mpsc::channel(64);
         // Finish in-flight input before releasing ownership, even if the
         // outgoing socket stalls while a key-down acknowledgement is pending.
         let writer = tokio::spawn(write_view(sink, frames, replies, options));
         let mut permit = None;
         let read = async {
-            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            let mut tick = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_secs(5),
+            );
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut seen = Instant::now();
             let mut last = None;
             let mut updates = changes.subscribe();
             let mut ownership = human.subscribe();
             let mut watching = false;
+            let mut current_tab_id: Option<String> = None;
             let mut previous = Value::Null;
             loop {
                 let msg = tokio::select! {
@@ -509,6 +583,7 @@ pub(crate) async fn upgrade(
                                 &url,
                             ));
                         }
+                        current_tab_id = Some(snap.active_tab_id.clone());
                         let mut reply = json!({"ok":error.is_none(),"control":permit.is_some(),"occupied":*human.borrow(),"activeTabId":snap.active_tab_id,"tabs":snap.tabs,"tabLimit":rt.limits.tab_budget,"switched":swap.is_some()});
                         if automatic && previous == reply && swap.is_none() {
                             continue;
@@ -524,11 +599,34 @@ pub(crate) async fn upgrade(
                         continue;
                     }
                     if !matches!(cmd, Command::Release) && (permit.is_some() || watching) {
-                        let snap = rt.collector.tab_snapshot(&id).await?;
+                        let send_stale = |tx: &mpsc::Sender<Reply>,
+                                          seq: Option<u64>,
+                                          held: bool,
+                                          occ: bool| {
+                            let mut reply = json!({"ok":false,"control":held,"occupied":occ,"error":"STALE_TAB"});
+                            if let Some(n) = seq {
+                                reply["seq"] = json!(n);
+                            }
+                            tx.try_send((Message::Text(reply.to_string()), false, None))
+                        };
+                        if watching
+                            && current_tab_id.is_some()
+                            && expected.as_deref() != current_tab_id.as_deref()
+                        {
+                            send_stale(&tx, seq, permit.is_some(), *human.borrow())?;
+                            continue;
+                        }
+                        let snap = if matches!(cmd, Command::Takeover) {
+                            rt.collector.tab_snapshot(&id).await?
+                        } else {
+                            rt.collector
+                                .tab_snapshot_cached(&id, Duration::from_millis(100))
+                                .await?
+                        };
                         if snap.active_websocket_url != url
                             || (watching && expected.as_ref() != Some(&snap.active_tab_id))
                         {
-                            tx.try_send((Message::Text(json!({"ok":false,"seq":seq,"control":permit.is_some(),"error":"STALE_TAB"}).to_string()),false,None))?;
+                            send_stale(&tx, seq, permit.is_some(), *human.borrow())?;
                             continue;
                         }
                     }

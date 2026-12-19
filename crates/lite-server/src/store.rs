@@ -5,8 +5,9 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +114,7 @@ pub struct StoredCredential {
 
 pub struct LiteStore {
     conn: Mutex<Connection>,
+    token_cache: RwLock<HashMap<String, AgentTokenRecord>>,
 }
 
 pub(crate) enum Reservation {
@@ -176,6 +178,8 @@ impl LiteStore {
         conn.pragma_update(None, "cache_size", -2048)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "mmap_size", 0)?;
+        conn.pragma_update(None, "journal_size_limit", 16_777_216)?;
+        conn.set_prepared_statement_cache_capacity(64);
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS action_receipts (
@@ -314,6 +318,7 @@ impl LiteStore {
         Self::backfill_legacy_profiles_and_grants(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            token_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -451,11 +456,9 @@ impl LiteStore {
 
     pub(crate) fn check_profile_local(&self, pid: &str) -> Result<()> {
         let db = self.conn.lock().expect("sqlite mutex poisoned");
-        let gone: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fleet_exports WHERE profile_id=?1)",
-            [pid],
-            |r| r.get(0),
-        )?;
+        let mut stmt =
+            db.prepare_cached("SELECT EXISTS(SELECT 1 FROM fleet_exports WHERE profile_id=?1)")?;
+        let gone: bool = stmt.query_row([pid], |r| r.get(0))?;
         anyhow::ensure!(!gone, "PROFILE_MOVED");
         Ok(())
     }
@@ -603,6 +606,7 @@ impl LiteStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
             params![token_id, agent_id, label, hash, scopes_json, max_sessions, hosts_json, now],
         )?;
+        self.invalidate_token_cache();
         Ok(IssuedAgentToken {
             token: AgentTokenRecord {
                 token_id,
@@ -619,15 +623,42 @@ impl LiteStore {
         })
     }
 
+    fn invalidate_token_cache(&self) {
+        self.token_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     pub fn authenticate(&self, bearer_token: &str) -> Result<Option<AgentTokenRecord>> {
         let hash = hash_token(bearer_token.trim());
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = conn.prepare_cached(
-            "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
-             FROM agent_tokens WHERE token_hash = ?1",
-        )?;
-        let row = stmt.query_row(params![hash], Self::map_token).optional()?;
-        Ok(row.filter(|record| !record.revoked))
+        if let Some(cached) = self
+            .token_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&hash)
+            .cloned()
+        {
+            return Ok((!cached.revoked).then_some(cached));
+        }
+        let active = {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let mut stmt = conn.prepare_cached(
+                "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
+                 FROM agent_tokens WHERE token_hash = ?1",
+            )?;
+            stmt.query_row(params![&hash], Self::map_token)
+                .optional()?
+                .filter(|record| !record.revoked)
+        };
+        if let Some(record) = active.as_ref() {
+            let mut cache = self.token_cache.write().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(hash, record.clone());
+        }
+        Ok(active)
     }
 
     pub fn list_tokens(&self) -> Result<Vec<AgentTokenRecord>> {
@@ -648,6 +679,9 @@ impl LiteStore {
             "UPDATE agent_tokens SET revoked = 1 WHERE token_id = ?1",
             params![token_id],
         )?;
+        if affected > 0 {
+            self.invalidate_token_cache();
+        }
         Ok(affected > 0)
     }
 
@@ -663,6 +697,7 @@ impl LiteStore {
         if affected == 0 {
             return Ok(None);
         }
+        self.invalidate_token_cache();
         let record = conn.query_row(
             "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
              FROM agent_tokens WHERE token_id = ?1",
@@ -710,6 +745,7 @@ impl LiteStore {
             "UPDATE agent_tokens SET max_sessions = ?1, allowed_private_hosts_json = ?2 WHERE token_id = ?3 AND revoked = 0",
             params![next_max, hosts_json, token_id],
         )?;
+        self.invalidate_token_cache();
         let record = conn.query_row(
             "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
              FROM agent_tokens WHERE token_id = ?1",
@@ -721,13 +757,12 @@ impl LiteStore {
 
     pub fn get_token_by_id(&self, token_id: &str) -> Result<Option<AgentTokenRecord>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let row = conn
-            .query_row(
-                "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
-                 FROM agent_tokens WHERE token_id = ?1",
-                params![token_id],
-                Self::map_token,
-            )
+        let mut stmt = conn.prepare_cached(
+            "SELECT token_id, agent_id, label, scopes_json, max_sessions, allowed_private_hosts_json, revoked, created_at, rotated_at
+             FROM agent_tokens WHERE token_id = ?1",
+        )?;
+        let row = stmt
+            .query_row(params![token_id], Self::map_token)
             .optional()?;
         Ok(row)
     }
@@ -838,7 +873,7 @@ impl LiteStore {
                     created_at, updated_at, last_activity_at
              FROM browser_sessions WHERE state != 'CLOSED' ORDER BY created_at DESC"
         };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare_cached(sql)?;
         let rows = stmt
             .query_map([], Self::map_session)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -876,7 +911,7 @@ impl LiteStore {
              ) {closed_filter}
              ORDER BY s.created_at DESC"
         );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(params![agent_id], Self::map_session)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -889,20 +924,19 @@ impl LiteStore {
         exclude_session_id: Option<&str>,
     ) -> Result<Option<SessionRecord>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let row = conn
-            .query_row(
-                "SELECT session_id, owner_agent_id, owner_token_id, display_name, profile_id, state, proxy_url,
-                        current_url, isolation_mode, allowed_private_hosts_json, idle_timeout_seconds,
-                        created_at, updated_at, last_activity_at
-                 FROM browser_sessions
-                 WHERE profile_id = ?1
-                   AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')
-                   AND (?2 IS NULL OR session_id != ?2)
-                 ORDER BY updated_at DESC
-                 LIMIT 1",
-                params![profile_id, exclude_session_id],
-                Self::map_session,
-            )
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_id, owner_agent_id, owner_token_id, display_name, profile_id, state, proxy_url,
+                    current_url, isolation_mode, allowed_private_hosts_json, idle_timeout_seconds,
+                    created_at, updated_at, last_activity_at
+             FROM browser_sessions
+             WHERE profile_id = ?1
+               AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')
+               AND (?2 IS NULL OR session_id != ?2)
+             ORDER BY updated_at DESC
+             LIMIT 1",
+        )?;
+        let row = stmt
+            .query_row(params![profile_id, exclude_session_id], Self::map_session)
             .optional()?;
         Ok(row)
     }
@@ -944,13 +978,12 @@ impl LiteStore {
 
     pub fn get_profile(&self, profile_id: &str) -> Result<Option<ProfileRecord>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let row = conn
-            .query_row(
-                "SELECT profile_id, owner_account_id, display_name, allowed_private_hosts_json, created_at, updated_at
-                 FROM profiles WHERE profile_id = ?1",
-                params![profile_id],
-                Self::map_profile,
-            )
+        let mut stmt = conn.prepare_cached(
+            "SELECT profile_id, owner_account_id, display_name, allowed_private_hosts_json, created_at, updated_at
+             FROM profiles WHERE profile_id = ?1",
+        )?;
+        let row = stmt
+            .query_row(params![profile_id], Self::map_profile)
             .optional()?;
         Ok(row)
     }
@@ -1056,7 +1089,7 @@ impl LiteStore {
 
     pub fn list_running_sessions(&self) -> Result<Vec<SessionRecord>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT session_id, owner_agent_id, owner_token_id, display_name, profile_id, state, proxy_url,
                     current_url, isolation_mode, allowed_private_hosts_json, idle_timeout_seconds,
                     created_at, updated_at, last_activity_at
@@ -1551,6 +1584,31 @@ mod tests {
         assert!(reopened
             .has_active_profile_grant("prf_old3", "agent_legacy")
             .unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_cache_invalidates_on_revoke_rotate_and_quota_update() {
+        let dir = std::env::temp_dir().join(format!("lite-cache-{}", Uuid::new_v4().simple()));
+        let store = LiteStore::open(&dir.join("lite.sqlite3")).unwrap();
+        let issued = store
+            .create_token("agent_cache", "Cache Test", vec!["sessions".into()], 2)
+            .unwrap();
+
+        let hit = store.authenticate(&issued.bearer_token).unwrap().unwrap();
+        assert_eq!(hit.max_sessions, 2);
+
+        store.update_token_quota(&issued.token.token_id, 5).unwrap();
+        let updated = store.authenticate(&issued.bearer_token).unwrap().unwrap();
+        assert_eq!(updated.max_sessions, 5);
+
+        let rotated = store.rotate_token(&issued.token.token_id).unwrap().unwrap();
+        assert!(store.authenticate(&issued.bearer_token).unwrap().is_none());
+        assert!(store.authenticate(&rotated.bearer_token).unwrap().is_some());
+
+        assert!(store.revoke_token(&issued.token.token_id).unwrap());
+        assert!(store.authenticate(&rotated.bearer_token).unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -735,6 +735,7 @@ impl ChromiumRuntimeSupervisor {
 
     fn validate_spec(spec: &RuntimeSpec) -> anyhow::Result<()> {
         let valid_session_id = spec.session_id.starts_with("ses_")
+            && spec.session_id.len() > 4
             && spec
                 .session_id
                 .chars()
@@ -762,6 +763,10 @@ impl ChromiumRuntimeSupervisor {
         anyhow::ensure!(
             matches!(identity.dns_policy.as_str(), "SYSTEM" | "PROXY"),
             "DNS policy is invalid"
+        );
+        anyhow::ensure!(
+            identity.dns_policy != "PROXY" || spec.proxy_server.is_some(),
+            "proxy DNS policy requires a committed proxy binding"
         );
         anyhow::ensure!(
             (identity.viewport_width == 0) == (identity.viewport_height == 0),
@@ -875,6 +880,7 @@ impl ChromiumRuntimeSupervisor {
             );
             anyhow::ensure!(
                 spec.display.starts_with(':')
+                    && spec.display.len() > 1
                     && spec.display[1..]
                         .chars()
                         .all(|character| character.is_ascii_digit()),
@@ -1033,12 +1039,18 @@ impl ChromiumRuntimeSupervisor {
             websocket.starts_with(&expected),
             "Browser CDP endpoint is not local"
         );
-        let (mut socket, _) = tokio_tungstenite::connect_async(websocket).await?;
-        socket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
+        let (mut socket, _) = timeout(
+            Duration::from_secs(2),
+            tokio_tungstenite::connect_async_with_config(websocket, None, true),
+        )
+        .await??;
+        timeout(
+            Duration::from_secs(1),
+            socket.send(tokio_tungstenite::tungstenite::Message::Text(
                 serde_json::json!({"id": 1, "method": "Browser.close"}).to_string(),
-            ))
-            .await?;
+            )),
+        )
+        .await??;
         Ok(())
     }
 
@@ -1066,7 +1078,7 @@ impl ChromiumRuntimeSupervisor {
                         Err(e) if e.kind() == ErrorKind::NotFound => {}
                         Err(e) => return Err(e.into()),
                     }
-                    sleep(Duration::from_millis(25)).await;
+                    sleep(Duration::from_millis(10)).await;
                 }
             } else {
                 (spec.cdp_port, None)
@@ -1090,38 +1102,45 @@ impl ChromiumRuntimeSupervisor {
         let version_endpoint = format!("{endpoint}/json/version");
         let expires_at = Instant::now() + deadline;
         loop {
+            let remaining = expires_at.saturating_duration_since(Instant::now());
+            let req_timeout = Duration::from_secs(1).min(remaining.max(Duration::from_millis(1)));
             if let Ok(response) = client
                 .get(&version_endpoint)
-                .timeout(Duration::from_secs(1))
+                .timeout(req_timeout)
                 .send()
                 .await
             {
                 if response.status().is_success() {
-                    let payload: serde_json::Value = response.json().await?;
-                    let browser = payload
-                        .get("Browser")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default();
-                    let websocket = payload
-                        .get("webSocketDebuggerUrl")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default();
-                    anyhow::ensure!(
-                        !browser.is_empty() && websocket.starts_with("ws://"),
-                        "CDP version response is missing Browser or webSocketDebuggerUrl"
-                    );
-                    if let Some(path) = expected_path {
+                    if let Ok(payload) = response.json::<serde_json::Value>().await {
+                        let browser = payload
+                            .get("Browser")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        let websocket = payload
+                            .get("webSocketDebuggerUrl")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
                         anyhow::ensure!(
-                            websocket
-                                == format!("{}{path}", endpoint.replacen("http://", "ws://", 1)),
-                            "CDP browser identity mismatch"
+                            !browser.is_empty() && websocket.starts_with("ws://"),
+                            "CDP version response is missing Browser or webSocketDebuggerUrl"
                         );
+                        if let Some(path) = expected_path {
+                            anyhow::ensure!(
+                                websocket
+                                    == format!(
+                                        "{}{path}",
+                                        endpoint.replacen("http://", "ws://", 1)
+                                    ),
+                                "CDP browser identity mismatch"
+                            );
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
             }
-            anyhow::ensure!(Instant::now() < expires_at, "CDP readiness timed out");
-            sleep(Duration::from_millis(100)).await;
+            let left = expires_at.saturating_duration_since(Instant::now());
+            anyhow::ensure!(!left.is_zero(), "CDP readiness timed out");
+            sleep(Duration::from_millis(20).min(left)).await;
         }
     }
 
@@ -1151,7 +1170,11 @@ impl ChromiumRuntimeSupervisor {
         tokio::task::spawn_blocking(move || {
             let process_id = sysinfo::Pid::from_u32(pid);
             let mut system = sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing());
-            system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[process_id]), true);
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[process_id]),
+                false,
+                sysinfo::ProcessRefreshKind::nothing(),
+            );
             let Some(process) = system.process(process_id) else {
                 return Ok(false);
             };
@@ -1268,6 +1291,11 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
             .arg("--disable-translate")
             .arg("--no-default-browser-check")
             .arg("--disable-default-apps")
+            .arg("--disable-component-update")
+            .arg("--password-store=basic")
+            .arg("--use-mock-keychain")
+            .arg("--metrics-recording-only")
+            .arg("--no-pings")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -1424,9 +1452,12 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
             pid,
             process_started_at: {
                 let process_id = sysinfo::Pid::from_u32(pid);
-                let mut system =
-                    sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing());
-                system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[process_id]), true);
+                let mut system = self.metric_system.lock().await;
+                system.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&[process_id]),
+                    false,
+                    sysinfo::ProcessRefreshKind::nothing(),
+                );
                 system
                     .process(process_id)
                     .map(sysinfo::Process::start_time)
@@ -1498,48 +1529,74 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
 
     async fn stop(&self, session_id: &str) -> anyhow::Result<()> {
         let _guard = self.lifecycle_guard(session_id).await;
+        if session_id.starts_with("ses_warm_") {
+            self.generations.lock().await.remove(session_id);
+        }
         let runtime = self.runtimes.lock().await.remove(session_id);
         let Some(mut runtime) = runtime else {
             return Ok(());
         };
 
-        if runtime.child.try_wait()?.is_none() {
-            let closed = timeout(
-                Duration::from_secs(3),
-                Self::close_browser(&runtime.handle.cdp_endpoint),
-            )
-            .await;
-            if !matches!(closed, Ok(Ok(()))) {
-                tracing::warn!(
-                    session_id,
-                    "Graceful Chromium close unavailable; using bounded process cleanup"
-                );
-                runtime.child.start_kill()?;
+        let mut stop_error: Option<anyhow::Error> = None;
+        match runtime.child.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let closed = timeout(
+                    Duration::from_secs(3),
+                    Self::close_browser(&runtime.handle.cdp_endpoint),
+                )
+                .await;
+                if !matches!(closed, Ok(Ok(()))) {
+                    tracing::warn!(
+                        session_id,
+                        "Graceful Chromium close unavailable; using bounded process cleanup"
+                    );
+                    if let Err(err) = runtime.child.start_kill() {
+                        stop_error.get_or_insert_with(|| err.into());
+                    }
+                }
+                if timeout(Duration::from_secs(10), runtime.child.wait())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        session_id,
+                        "Chromium did not close in time; forcing process cleanup"
+                    );
+                    if let Err(err) = runtime.child.start_kill() {
+                        stop_error.get_or_insert_with(|| err.into());
+                    }
+                }
             }
-            if timeout(Duration::from_secs(10), runtime.child.wait())
-                .await
-                .is_err()
-            {
-                tracing::warn!(
-                    session_id,
-                    "Chromium did not close in time; forcing process cleanup"
-                );
-                runtime.child.start_kill()?;
+            Err(err) => {
+                stop_error.get_or_insert_with(|| err.into());
+                let _ = runtime.child.start_kill();
             }
         }
         // Kill any remaining descendants only after Chromium had an opportunity to flush.
         if let Some(cgroup) = runtime.cgroup.as_ref() {
             cgroup.kill_all();
         }
-        timeout(Duration::from_secs(10), runtime.child.wait())
-            .await
-            .context("CHROMIUM_EXIT_UNCONFIRMED")??;
+        match timeout(Duration::from_secs(10), runtime.child.wait()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                stop_error.get_or_insert_with(|| err.into());
+            }
+            Err(err) => {
+                stop_error.get_or_insert_with(|| {
+                    anyhow::Error::from(err).context("CHROMIUM_EXIT_UNCONFIRMED")
+                });
+            }
+        }
         if let Some(mut desktop) = runtime.desktop {
             Self::stop_child(&mut desktop.vnc, Duration::from_secs(2)).await;
             Self::stop_child(&mut desktop.xvfb, Duration::from_secs(2)).await;
         }
         if let Some(cgroup) = runtime.cgroup {
             cgroup.cleanup();
+        }
+        if let Some(err) = stop_error {
+            return Err(err);
         }
 
         tracing::info!(
@@ -1621,7 +1678,13 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         };
         let process_id = sysinfo::Pid::from_u32(pid);
         let mut system = self.metric_system.lock().await;
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[process_id]), true);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[process_id]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu(),
+        );
         let process = system
             .process(process_id)
             .ok_or_else(|| anyhow::anyhow!("runtime process is not visible"))?;

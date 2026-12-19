@@ -384,13 +384,17 @@ async fn handle_client(
             return Ok(());
         }
         Some(proxy) => {
-            let (mut upstream, _) = match connect_for_tunnel(Some(proxy), upstream_addr).await {
-                Ok(pair) => pair,
-                Err((status, reason)) => {
-                    write_error(&mut client, status, reason).await;
-                    return Ok(());
-                }
-            };
+            let (mut upstream, trailing) =
+                match connect_for_tunnel(Some(proxy), upstream_addr).await {
+                    Ok(pair) => pair,
+                    Err((status, reason)) => {
+                        write_error(&mut client, status, reason).await;
+                        return Ok(());
+                    }
+                };
+            if !trailing.is_empty() {
+                client.write_all(&trailing).await?;
+            }
             write_origin_http_request(&mut upstream, method, &parsed, version, lines, body_prefix)
                 .await?;
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
@@ -443,13 +447,14 @@ where
         }
         if starts_with_ignore_ascii_case(line, "proxy-connection:")
             || starts_with_ignore_ascii_case(line, "proxy-authorization:")
+            || starts_with_ignore_ascii_case(line, "connection:")
         {
             continue;
         }
         forwarded.push_str(line);
         forwarded.push_str("\r\n");
     }
-    forwarded.push_str("\r\n");
+    forwarded.push_str("Connection: close\r\n\r\n");
     upstream.write_all(forwarded.as_bytes()).await?;
     if !body_prefix.is_empty() {
         upstream.write_all(body_prefix).await?;
@@ -682,8 +687,9 @@ async fn authorize_and_resolve(
     }
 
     let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs: Vec<SocketAddr> = lookup_host((unbracketed, port))
+    let addrs: Vec<SocketAddr> = timeout(Duration::from_secs(5), lookup_host((unbracketed, port)))
         .await
+        .map_err(|_| "DNS_RESOLUTION_TIMEOUT".to_owned())?
         .map_err(|_| "DNS_RESOLUTION_FAILED".to_owned())?
         .collect();
     if addrs.is_empty() {

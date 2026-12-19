@@ -26,8 +26,8 @@ impl ServerCertVerifier for Pinned {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        use sha2::{Digest, Sha256};
-        if crate::security::hex_encode(&Sha256::digest(leaf.as_ref())) != self.digest {
+        let leaf_digest = ring::digest::digest(&ring::digest::SHA256, leaf.as_ref());
+        if crate::security::hex_encode(leaf_digest.as_ref()) != self.digest {
             return Err(Error::General("proxy pin mismatch".into()));
         }
         if let Ok(ok) = self.public.verify_server_cert(leaf, chain, name, ocsp, now) {
@@ -60,23 +60,45 @@ impl ServerCertVerifier for Pinned {
         self.public.supported_verify_schemes()
     }
 }
+fn shared_roots() -> Arc<RootCertStore> {
+    static ROOTS: std::sync::OnceLock<Arc<RootCertStore>> = std::sync::OnceLock::new();
+    ROOTS
+        .get_or_init(|| {
+            Arc::new(RootCertStore::from_iter(
+                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+            ))
+        })
+        .clone()
+}
+
 pub(super) fn connector(pin: Option<String>) -> Result<TlsConnector> {
-    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots.clone())
-        .with_no_client_auth();
     if let Some(pin) = pin {
         ensure!(
             pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
             "PROXY_PIN_INVALID"
         );
+        let roots = shared_roots();
         let verifier = Pinned {
             digest: pin.to_ascii_lowercase(),
-            public: WebPkiServerVerifier::builder(Arc::new(roots)).build()?,
+            public: WebPkiServerVerifier::builder(roots.clone()).build()?,
         };
+        let mut config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         config
             .dangerous()
             .set_certificate_verifier(Arc::new(verifier));
+        return Ok(TlsConnector::from(Arc::new(config)));
     }
-    Ok(TlsConnector::from(Arc::new(config)))
+    static DEFAULT: std::sync::OnceLock<Arc<ClientConfig>> = std::sync::OnceLock::new();
+    let config = DEFAULT
+        .get_or_init(|| {
+            Arc::new(
+                ClientConfig::builder()
+                    .with_root_certificates(shared_roots())
+                    .with_no_client_auth(),
+            )
+        })
+        .clone();
+    Ok(TlsConnector::from(config))
 }

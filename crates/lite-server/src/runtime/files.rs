@@ -49,6 +49,21 @@ fn bounded_read(root: &FsPath, sub: &str, name: &str) -> Result<Vec<u8>> {
     ensure!(bytes.len() as u64 <= MAX, "FILE_QUOTA");
     Ok(bytes)
 }
+fn cdp_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
+        .pool_max_idle_per_host(4)
+        .build()?;
+    let _ = CLIENT.set(built);
+    Ok(CLIENT.get().expect("initialized cdp http client"))
+}
+
 impl Transfers {
     pub(super) async fn start(data: &FsPath, endpoint: &str) -> Result<Self> {
         let dir = tempfile::Builder::new()
@@ -56,15 +71,33 @@ impl Transfers {
             .tempdir_in(data.canonicalize()?)?;
         let path = dir.path().join("downloads");
         std::fs::create_dir(&path)?;
-        let info: Value = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()?
-            .get(format!("{endpoint}/json/version"))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let client = cdp_http_client()?;
+        let version_url = format!("{endpoint}/json/version");
+        let mut info: Option<Value> = None;
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 0..3 {
+            match client.get(&version_url).send().await {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(v) => {
+                        info = Some(v);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+        let info: Value = match info {
+            Some(v) => v,
+            None => {
+                return Err(
+                    last_err.unwrap_or_else(|| anyhow::anyhow!("CDP version request failed"))
+                )
+            }
+        };
         let url = info["webSocketDebuggerUrl"]
             .as_str()
             .context("NO_BROWSER_WS")?;
@@ -75,21 +108,43 @@ impl Transfers {
             )),
             "BROWSER_WS_INVALID"
         );
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await?;
-        ws.send(Message::Text(json!({"id":1,"method":"Browser.setDownloadBehavior","params":{"behavior":"allowAndName","downloadPath":path,"eventsEnabled":true}}).to_string())).await?;
-        let reply = tokio::time::timeout(Duration::from_secs(3), ws.next())
-            .await?
-            .context("DOWNLOAD_SETUP")??;
-        let ack: Value = serde_json::from_str(reply.to_text()?)?;
-        ensure!(
-            ack["id"] == 1 && ack.get("result").is_some(),
-            "DOWNLOAD_SETUP"
-        );
+        let (mut ws, _) = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio_tungstenite::connect_async_with_config(url, None, true),
+        )
+        .await??;
+        let setup_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        tokio::time::timeout_at(
+            setup_deadline,
+            ws.send(Message::Text(json!({"id":1,"method":"Browser.setDownloadBehavior","params":{"behavior":"allowAndName","downloadPath":path,"eventsEnabled":true}}).to_string())),
+        )
+        .await??;
+        let mut acked = false;
+        while let Some(reply) = tokio::time::timeout_at(setup_deadline, ws.next()).await? {
+            let raw = match reply? {
+                Message::Text(s) => s,
+                Message::Ping(_) | Message::Pong(_) => continue,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let ack: Value = serde_json::from_str(&raw)?;
+            if ack["id"] == 1 {
+                ensure!(ack.get("result").is_some(), "DOWNLOAD_SETUP");
+                acked = true;
+                break;
+            }
+        }
+        ensure!(acked, "DOWNLOAD_SETUP");
         let ready = Ready::default();
         let finished = ready.clone();
         let monitor = tokio::spawn(async move {
             let mut active = std::collections::HashSet::<String>::new();
-            while let Some(Ok(Message::Text(raw))) = ws.next().await {
+            while let Some(msg) = ws.next().await {
+                let raw = match msg {
+                    Ok(Message::Text(s)) => s,
+                    Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                    _ => break,
+                };
                 let Ok(v) = serde_json::from_str::<Value>(&raw) else {
                     break;
                 };

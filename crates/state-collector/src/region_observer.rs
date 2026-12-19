@@ -155,10 +155,9 @@ impl CdpStateCollector {
             Some(connection) => connection,
             None => {
                 let stylesheet_epoch = next_stylesheet_epoch()?;
-                let (socket, _) =
-                    timeout_at(deadline, tokio_tungstenite::connect_async(websocket_url))
-                        .await
-                        .map_err(|_| anyhow::anyhow!("Regional event connection timed out"))??;
+                let (socket, _) = timeout_at(deadline, crate::connect_ws(websocket_url))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Regional event connection timed out"))??;
                 ObserverConnection {
                     socket,
                     endpoint: websocket_url.to_owned(),

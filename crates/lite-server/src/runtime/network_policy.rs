@@ -126,6 +126,9 @@ impl LiteRuntime {
                 .expect("temporary_private_grants mutex poisoned");
             if let Some(list) = map.get_mut(session_id) {
                 list.retain(|g| !targets.contains(&g.rule));
+                if list.is_empty() {
+                    map.remove(session_id);
+                }
             }
         }
         if matches!(mode, None | Some(IntranetAuthMode::Permanent)) {
@@ -279,6 +282,10 @@ impl LiteRuntime {
             return Vec::new();
         };
         list.retain(|g| g.expires_at_mono.is_none_or(|e| now < e));
+        if list.is_empty() {
+            map.remove(session_id);
+            return Vec::new();
+        }
         list.clone()
     }
 

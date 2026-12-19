@@ -119,7 +119,13 @@ pub(super) fn router(config: Config, data: &std::path::Path) -> Result<Router> {
         });
     }
     let db = Connection::open(data.join("placements.sqlite3"))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS routes(sid TEXT PRIMARY KEY,node TEXT NOT NULL,endpoint TEXT NOT NULL,proxy TEXT,successor TEXT)")?;
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         PRAGMA busy_timeout=5000;
+         PRAGMA temp_store=MEMORY;
+         CREATE TABLE IF NOT EXISTS routes(sid TEXT PRIMARY KEY,node TEXT NOT NULL,endpoint TEXT NOT NULL,proxy TEXT,successor TEXT)",
+    )?;
     let fleet = Arc::new(Fleet {
         peers,
         routes: Mutex::new(db),
@@ -233,17 +239,20 @@ impl Fleet {
         for (p, probe) in probes {
             match probe {
                 Err(code) => skipped.push(json!({"node":p.name(),"reason":code})),
-                Ok((free, rtt)) => candidates.push((p, free, rtt)),
+                Ok((free, rtt)) => {
+                    let avail = free.saturating_sub(p.pending.load(Ordering::SeqCst));
+                    candidates.push((p, free, avail, rtt));
+                }
             }
         }
-        candidates.sort_by_key(|(p, free, rtt)| {
+        candidates.sort_by_key(|(p, _, avail, rtt)| {
             (
                 preferred.as_deref() != Some(p.name()),
                 if interactive { *rtt } else { 0 },
-                std::cmp::Reverse(free.saturating_sub(p.pending.load(Ordering::SeqCst))),
+                std::cmp::Reverse(*avail),
             )
         });
-        for (p, free, _) in candidates {
+        for (p, free, _, _) in candidates {
             if p.pending
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     (n < free).then_some(n + 1)
@@ -253,7 +262,7 @@ impl Fleet {
                 skipped.push(json!({"node":p.name(),"reason":"CAPACITY_RESERVED"}));
                 continue;
             }
-            let _reservation = Reservation(&p.pending);
+            let reservation = Reservation(&p.pending);
             // Only allocate a fresh blank browser until we have durably pinned its identity.
             args["proxy_url"] = json!(p.config.proxy_ref);
             let mut v = match decode(p.post(ROOT).timeout(self.create).json(&args)).await {
@@ -280,11 +289,19 @@ impl Fleet {
                 .to_owned();
             self.pin(&id, p, None)
                 .map_err(|_| failure("ROUTE_SAVE_FAILED"))?;
+            drop(reservation);
+            if !v.is_object() {
+                return Err(failure("INVALID_NODE_REPLY"));
+            }
             v["node"] = json!(p.name());
             v["skipped"] = json!(skipped);
             if let Some(url) = &start {
                 match self.forward(&id, "navigate", json!({"url":url})).await {
-                    Ok(nav) => v["session"]["currentUrl"] = nav["url"].clone(),
+                    Ok(nav) => {
+                        if v.get("session").is_some_and(Value::is_object) {
+                            v["session"]["currentUrl"] = nav["url"].clone();
+                        }
+                    }
                     Err((status, Json(e))) => {
                         v["error"] = e["error"].clone();
                         return Err((status, Json(v)));
@@ -333,10 +350,14 @@ impl Fleet {
             Ok(v) => v,
             Err((_, Json(v))) => v,
         };
-        v["node"] = json!(p.name());
+        if v.is_object() {
+            v["node"] = json!(p.name());
+        }
         if let Err((_, Json(e))) = &mut r {
-            e["sessionId"] = json!(id);
-            e["replayed"] = json!(false);
+            if e.is_object() {
+                e["sessionId"] = json!(id);
+                e["replayed"] = json!(false);
+            }
         }
         r
     }
@@ -411,6 +432,9 @@ impl Fleet {
             .ok_or_else(|| failure("INVALID_IMPORT_REPLY"))?;
         self.pin(new, dst, Some(id))
             .map_err(|_| failure("ROUTE_SAVE_FAILED"))?;
+        if !reply.is_object() {
+            return Err(failure("INVALID_IMPORT_REPLY"));
+        }
         reply["sourceNode"] = json!(source);
         reply["node"] = json!(dest);
         reply["acknowledged"] = json!(src
@@ -424,31 +448,50 @@ impl Fleet {
     async fn sessions(&self, include_closed: bool) -> Api {
         let mut sessions = Vec::new();
         let mut unavailable = Vec::new();
-        for (p, result) in join_all(self.peers.iter().map(|p| async move {
-            (
-                p,
-                decode(
-                    p.client
-                        .get(p.url(ROOT))
-                        .query(&[("include_closed", include_closed)])
-                        .bearer_auth(&p.token)
-                        .timeout(self.probe),
+        let (results, owners) = tokio::join!(
+            join_all(self.peers.iter().map(|p| async move {
+                (
+                    p,
+                    decode(
+                        p.client
+                            .get(p.url(ROOT))
+                            .query(&[("include_closed", include_closed)])
+                            .bearer_auth(&p.token)
+                            .timeout(self.probe),
+                    )
+                    .await,
                 )
-                .await,
-            )
-        }))
-        .await
-        {
+            })),
+            async {
+                let mut map = std::collections::HashMap::<String, String>::new();
+                let db = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(mut stmt) = db.prepare("SELECT sid, node FROM routes") {
+                    if let Ok(rows) =
+                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    {
+                        for row in rows.flatten() {
+                            map.insert(row.0, row.1);
+                        }
+                    }
+                }
+                map
+            }
+        );
+        for (p, result) in results {
             match result {
-                Ok(v) => {
-                    for mut s in v["sessions"].as_array().cloned().unwrap_or_default() {
-                        if s["sessionId"]
-                            .as_str()
-                            .and_then(|id| self.lookup(id).ok())
-                            .is_some_and(|owner| owner.name() == p.name())
-                        {
-                            s["node"] = json!(p.name());
-                            sessions.push(s)
+                Ok(mut v) => {
+                    if let Value::Array(arr) = v["sessions"].take() {
+                        for mut s in arr {
+                            let matched = s["sessionId"]
+                                .as_str()
+                                .and_then(|id| owners.get(id))
+                                .is_some_and(|owner| owner == p.name());
+                            if matched {
+                                if s.is_object() {
+                                    s["node"] = json!(p.name());
+                                }
+                                sessions.push(s);
+                            }
                         }
                     }
                 }
@@ -539,7 +582,10 @@ async fn mcp(State(f): State<Arc<Fleet>>, Json(req): Json<Value>) -> Response {
                 _ => {
                     f.forward(
                         &sid,
-                        &name.trim_start_matches("browser_").replace('_', "-"),
+                        &name
+                            .strip_prefix("browser_")
+                            .unwrap_or(name)
+                            .replace('_', "-"),
                         args,
                     )
                     .await
@@ -635,7 +681,9 @@ async fn screen(
                 }
             };
             let output = async {
-                while let Some(Ok(msg)) = node_rx.next().await {
+                while let Ok(Some(Ok(msg))) =
+                    tokio::time::timeout(Duration::from_secs(30), node_rx.next()).await
+                {
                     let out = match msg {
                         Wire::Text(text) => Message::Text(text),
                         Wire::Binary(bytes) => Message::Binary(bytes),

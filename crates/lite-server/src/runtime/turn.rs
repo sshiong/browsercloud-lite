@@ -2,7 +2,7 @@
 //! observation directly, without another browser round trip.
 use super::*;
 use crate::security::hex_encode;
-use sha2::{Digest, Sha256};
+use ring::digest::{Context as DigestContext, SHA256};
 use state_collector::{InteractiveTarget, StateQuality};
 use std::collections::BTreeMap;
 
@@ -93,12 +93,12 @@ struct Filter {
 }
 impl Filter {
     fn cursor(&self, s: &CurrentState) -> String {
-        let mut h = Sha256::new();
+        let mut h = DigestContext::new(&SHA256);
         h.update(s.session_id.as_bytes());
-        h.update(actions::state_cursor(s));
-        h.update([self.limit as u8]);
+        h.update(actions::state_cursor(s).as_bytes());
+        h.update(&[self.limit as u8]);
         h.update(self.query.as_bytes());
-        hex_encode(&h.finalize()[..16])
+        hex_encode(&h.finish().as_ref()[..16])
     }
     fn targets(&self, s: &CurrentState) -> (Vec<Value>, bool) {
         let mut targets: Vec<_> = s

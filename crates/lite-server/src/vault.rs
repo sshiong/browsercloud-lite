@@ -31,13 +31,27 @@ impl CredentialVault {
             let mut buf = vec![0u8; 32];
             rng.fill(&mut buf)
                 .map_err(|_| anyhow!("VAULT_KEY_ENTROPY_FAILED"))?;
-            fs::write(key_path, &buf)?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
             }
-            buf
+            match opts.open(key_path) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    f.write_all(&buf)?;
+                    f.sync_all()?;
+                    buf
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let raw = fs::read(key_path)?;
+                    ensure!(raw.len() == 32, "VAULT_KEY_CORRUPTED");
+                    raw
+                }
+                Err(e) => return Err(e.into()),
+            }
         };
         let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
             .map_err(|_| anyhow!("VAULT_KEY_INIT_FAILED"))?;

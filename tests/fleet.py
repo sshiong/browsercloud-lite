@@ -425,7 +425,9 @@ def run(c, report):
                 async with asyncio.timeout(5):
                     while "ok" not in (result := json.loads(await ws.recv())):
                         pass
-                assert result == dict(ok=True, control=cmd == "takeover")
+                assert result == dict(
+                    ok=True, control=cmd == "takeover", occupied=cmd == "takeover"
+                )
                 if cmd == "takeover":
                     paused = c.call(
                         f"{API}/{b}/act",

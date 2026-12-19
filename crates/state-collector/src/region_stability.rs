@@ -1,5 +1,6 @@
-use super::{hex_sha256, Bounds, CdpStateCollector, EvaluatedPageState, PageStability};
+use super::{hex_encode, hex_sha256, Bounds, CdpStateCollector, EvaluatedPageState, PageStability};
 use crate::BrowserSafetyObservation;
+use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -615,11 +616,15 @@ impl RegionStabilityTracker {
         maximum_gap: Duration,
         now: Instant,
     ) -> RegionalStabilityObservation {
-        let context = hex_sha256(
-            serde_json::json!([page.document_identity, tab_id, page.url])
-                .to_string()
-                .as_bytes(),
-        );
+        let context = {
+            let mut h = Context::new(&SHA256);
+            h.update(page.document_identity.as_bytes());
+            h.update(b"\x1f");
+            h.update(tab_id.as_bytes());
+            h.update(b"\x1f");
+            h.update(page.url.as_bytes());
+            hex_encode(h.finish().as_ref())
+        };
         let interval = self
             .last_sample
             .and_then(|previous| now.checked_duration_since(previous));

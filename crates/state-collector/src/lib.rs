@@ -17,9 +17,9 @@ use navigation_diagnostics::{network_failure, NavigationFailure, SnapshotFailure
 pub use region_stability::{
     RegionalStabilityObservation, StableTargetRegion, UnstableTargetRegion,
 };
+use ring::digest::{digest, SHA256};
 pub use safety_monitor::{BrowserDownload, BrowserSafetyObservation, BrowserTransactionPolicy};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -311,15 +311,21 @@ pub fn diff_states(
         requested_root_ref: String::new(),
     };
     let changed_targets = diff.upserted_targets.len() + diff.removed_target_refs.len();
-    let encoded_bytes = serde_json::to_vec(&diff)?.len();
-    if changed_targets > max_changes || encoded_bytes > max_bytes {
+    if changed_targets > max_changes {
         return Ok(DiffOutcome::Truncated(DiffTruncated {
             session_id: current.session_id.clone(),
-            reason: if changed_targets > max_changes {
-                "TARGET_LIMIT".to_owned()
-            } else {
-                "BYTE_LIMIT".to_owned()
-            },
+            reason: "TARGET_LIMIT".to_owned(),
+            last_good_state_version: previous.state_version,
+            current_state_version: current.state_version,
+            affected_root: "document".to_owned(),
+            estimated_targets: current.targets.len(),
+        }));
+    }
+    let encoded_bytes = serde_json::to_vec(&diff)?.len();
+    if encoded_bytes > max_bytes {
+        return Ok(DiffOutcome::Truncated(DiffTruncated {
+            session_id: current.session_id.clone(),
+            reason: "BYTE_LIMIT".to_owned(),
             last_good_state_version: previous.state_version,
             current_state_version: current.state_version,
             affected_root: "document".to_owned(),
@@ -580,6 +586,7 @@ type SnapshotPool = Arc<Mutex<HashMap<String, (String, SnapshotSocket)>>>;
 #[derive(Clone, Default)]
 pub struct CdpStateCollector {
     snapshot_pool: SnapshotPool,
+    tab_cache: Arc<Mutex<HashMap<String, (std::time::Instant, TabSnapshot)>>>,
     endpoints: Arc<RwLock<HashMap<String, String>>>,
     cursors: Arc<Mutex<HashMap<String, CollectorCursor>>>,
     target_registries: Arc<Mutex<HashMap<String, TargetRegistry>>>,
@@ -702,6 +709,7 @@ impl CdpStateCollector {
             session_id.to_owned(),
             cdp_endpoint.trim_end_matches('/').to_owned(),
         );
+        self.invalidate_tab_cache(session_id).await;
         self.resource_budget_percentages
             .write()
             .await
@@ -737,6 +745,7 @@ impl CdpStateCollector {
                 session_id.to_owned(),
                 endpoint,
                 Arc::clone(&self.native_dialog_observations),
+                Arc::clone(&self.tab_cache),
             ),
         );
         Ok(())
@@ -744,10 +753,12 @@ impl CdpStateCollector {
 
     pub async fn unregister_runtime(&self, session_id: &str) {
         self.endpoints.write().await.remove(session_id);
+        self.invalidate_tab_cache(session_id).await;
         if let Some(cursor) = self.cursors.lock().await.get_mut(session_id) {
             // State Version must remain monotonic across Browser generations. Clearing the page
             // identity forces the first snapshot from the next generation to rotate Target
             // Revision so no pre-crash target reference can become actionable again.
+            cursor.document_identity.clear();
             cursor.url.clear();
             cursor.target_fingerprint.clear();
             cursor.active_tab_id.clear();
@@ -784,6 +795,15 @@ impl CdpStateCollector {
         }
         self.last_states.write().await.remove(session_id);
         self.snapshot_pool.lock().await.remove(session_id);
+    }
+
+    pub async fn forget_session(&self, session_id: &str) {
+        self.unregister_runtime(session_id).await;
+        self.cursors.lock().await.remove(session_id);
+    }
+
+    pub(crate) async fn invalidate_tab_cache(&self, session_id: &str) {
+        self.tab_cache.lock().await.remove(session_id);
     }
 
     /// 启动持续、只读的 CDP Browser/Network 活动观察器。
@@ -1116,15 +1136,33 @@ impl CdpStateCollector {
                 title: target.title,
             })
             .collect();
-        Ok(TabSnapshot {
+        let snapshot = TabSnapshot {
             tabs,
             active_tab_id,
             active_websocket_url,
-        })
+        };
+        self.tab_cache.lock().await.insert(
+            session_id.to_owned(),
+            (std::time::Instant::now(), snapshot.clone()),
+        );
+        Ok(snapshot)
+    }
+
+    pub async fn tab_snapshot_cached(
+        &self,
+        session_id: &str,
+        max_age: Duration,
+    ) -> anyhow::Result<TabSnapshot> {
+        if let Some((captured_at, snapshot)) = self.tab_cache.lock().await.get(session_id) {
+            if captured_at.elapsed() <= max_age {
+                return Ok(snapshot.clone());
+            }
+        }
+        self.tab_snapshot(session_id).await
     }
 
     async fn page_visibility_state(websocket_url: &str) -> Option<String> {
-        Self::cdp_command_with_params(
+        Self::cdp_command_with_timeout(
             websocket_url,
             "Runtime.evaluate",
             401,
@@ -1133,6 +1171,7 @@ impl CdpStateCollector {
                 "returnByValue": true,
                 "awaitPromise": false
             }),
+            Duration::from_millis(350),
         )
         .await
         .ok()
@@ -1252,7 +1291,7 @@ impl CdpStateCollector {
     ) -> anyhow::Result<serde_json::Value> {
         Self::require_loopback_websocket(websocket_url)?;
         let deadline = Duration::from_millis(u64::from(timeout_ms).saturating_add(1_000));
-        let (mut socket, _) = timeout(deadline, tokio_tungstenite::connect_async(websocket_url))
+        let (mut socket, _) = timeout(deadline, connect_ws(websocket_url))
             .await
             .map_err(|_| anyhow::anyhow!("CDP evaluation websocket connection timed out"))??;
         socket
@@ -1544,6 +1583,7 @@ impl CdpStateCollector {
             .filter(|value| !value.is_empty() && value.chars().count() <= 128)
             .ok_or_else(|| anyhow::anyhow!("CDP Target.createTarget returned no targetId"))?
             .to_owned();
+        self.invalidate_tab_cache(session_id).await;
         self.activate_tab(session_id, &tab_id).await?;
         Ok(tab_id)
     }
@@ -1552,12 +1592,13 @@ impl CdpStateCollector {
         Self::validate_tab_id(tab_id)?;
         let endpoint = self.endpoint(session_id).await?;
         let targets = Self::list_targets(&endpoint).await?;
-        anyhow::ensure!(
-            targets
-                .iter()
-                .any(|target| target.target_type == "page" && target.id == tab_id),
-            "Page Target is stale or unknown"
-        );
+        let mut target_ws = targets
+            .iter()
+            .find(|target| target.target_type == "page" && target.id == tab_id)
+            .and_then(|target| target.web_socket_debugger_url.clone())
+            .ok_or_else(|| anyhow::anyhow!("Page Target is stale or unknown"))?;
+        self.invalidate_tab_cache(session_id).await;
+        self.snapshot_pool.lock().await.remove(session_id);
         let browser = Self::browser_websocket(&endpoint).await?;
         Self::cdp_command_with_params(
             &browser,
@@ -1568,23 +1609,20 @@ impl CdpStateCollector {
         .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
-            let targets = Self::list_targets(&endpoint).await?;
-            let active = targets
-                .iter()
-                .find(|target| target.target_type == "page" && target.id == tab_id)
-                .and_then(|target| target.web_socket_debugger_url.as_deref());
-            if let Some(websocket) = active {
-                if Self::page_visibility_state(websocket).await.as_deref() == Some("visible") {
-                    break;
-                }
-            } else {
-                anyhow::bail!("activated Page Target disappeared");
+            if Self::page_visibility_state(&target_ws).await.as_deref() == Some("visible") {
+                break;
             }
             anyhow::ensure!(
                 tokio::time::Instant::now() < deadline,
                 "Page Target activation did not become visible"
             );
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let targets = Self::list_targets(&endpoint).await?;
+            target_ws = targets
+                .iter()
+                .find(|target| target.target_type == "page" && target.id == tab_id)
+                .and_then(|target| target.web_socket_debugger_url.clone())
+                .ok_or_else(|| anyhow::anyhow!("activated Page Target disappeared"))?;
         }
         self.cursors
             .lock()
@@ -1608,6 +1646,8 @@ impl CdpStateCollector {
             page_targets.iter().any(|target| target.id == tab_id),
             "Page Target is stale or unknown"
         );
+        self.invalidate_tab_cache(session_id).await;
+        self.snapshot_pool.lock().await.remove(session_id);
         let fallback = page_targets
             .iter()
             .find(|target| target.id != tab_id)
@@ -1638,7 +1678,7 @@ impl CdpStateCollector {
                 tokio::time::Instant::now() < deadline,
                 "closed Page Target is still present"
             );
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let was_active = self
             .cursors
@@ -1715,19 +1755,30 @@ impl CdpStateCollector {
         id: i64,
         params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
+        Self::cdp_command_with_timeout(websocket_url, method, id, params, Duration::from_secs(2))
+            .await
+    }
+
+    async fn cdp_command_with_timeout(
+        websocket_url: &str,
+        method: &str,
+        id: i64,
+        params: serde_json::Value,
+        budget: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
         Self::require_loopback_websocket(websocket_url)?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(2),
-            tokio_tungstenite::connect_async(websocket_url),
+        let (mut socket, _) = timeout(budget, connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP resource websocket connection timed out"))??;
+        let response_deadline = tokio::time::Instant::now() + budget;
+        tokio::time::timeout_at(
+            response_deadline,
+            socket.send(Message::Text(
+                serde_json::json!({"id": id, "method": method, "params": params}).to_string(),
+            )),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("CDP resource websocket connection timed out"))??;
-        socket
-            .send(Message::Text(
-                serde_json::json!({"id": id, "method": method, "params": params}).to_string(),
-            ))
-            .await?;
-        let response_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        .map_err(|_| anyhow::anyhow!("CDP {method} timed out"))??;
         while let Some(message) = tokio::time::timeout_at(response_deadline, socket.next())
             .await
             .map_err(|_| anyhow::anyhow!("CDP {method} timed out"))?
@@ -1736,8 +1787,10 @@ impl CdpStateCollector {
                 tokio::time::Instant::now() < response_deadline,
                 "CDP {method} timed out"
             );
-            let Message::Text(text) = message? else {
-                continue;
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
             };
             let response: serde_json::Value = serde_json::from_str(&text)?;
             if response.get("id").and_then(serde_json::Value::as_i64) != Some(id) {
@@ -1763,47 +1816,7 @@ impl CdpStateCollector {
         method: &str,
         id: i64,
     ) -> anyhow::Result<serde_json::Value> {
-        Self::require_loopback_websocket(websocket_url)?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(2),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP resource websocket connection timed out"))??;
-        socket
-            .send(Message::Text(
-                serde_json::json!({"id": id, "method": method}).to_string(),
-            ))
-            .await?;
-        let response_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while let Some(message) = tokio::time::timeout_at(response_deadline, socket.next())
-            .await
-            .map_err(|_| anyhow::anyhow!("CDP {method} timed out"))?
-        {
-            anyhow::ensure!(
-                tokio::time::Instant::now() < response_deadline,
-                "CDP {method} timed out"
-            );
-            let Message::Text(text) = message? else {
-                continue;
-            };
-            let response: serde_json::Value = serde_json::from_str(&text)?;
-            if response.get("id").and_then(serde_json::Value::as_i64) != Some(id) {
-                continue;
-            }
-            if let Some(error) = response.get("error") {
-                anyhow::bail!("CDP {method} failed: {error}");
-            }
-            anyhow::ensure!(
-                tokio::time::Instant::now() < response_deadline,
-                "CDP {method} timed out"
-            );
-            return response
-                .get("result")
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("CDP {method} response has no result"));
-        }
-        anyhow::bail!("CDP websocket closed before {method} completed")
+        Self::cdp_command_with_params(websocket_url, method, id, serde_json::json!({})).await
     }
 
     fn require_loopback_websocket(websocket_url: &str) -> anyhow::Result<()> {
@@ -2123,12 +2136,9 @@ impl CdpStateCollector {
         websocket_url: &str,
         root_selector: Option<&str>,
     ) -> anyhow::Result<EvaluatedPageState> {
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
         Self::read_snapshot(&mut socket, root_selector).await
     }
 
@@ -2140,19 +2150,33 @@ impl CdpStateCollector {
         let lock = self.collection_lock(id).await.ok()?;
         let _guard = lock.try_lock().ok()?;
         let (target, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
-        socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"document.title.slice(0,1024)","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())).await.ok()?;
-        while let Some(Ok(Message::Text(text))) = socket.next().await {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        tokio::time::timeout_at(
+            deadline,
+            socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"document.title.slice(0,1024)","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, socket.next()).await {
+            let text = match message {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
+            };
             let mut v: serde_json::Value = serde_json::from_str(&text).ok()?;
             if v["id"] != 8 {
                 continue;
             }
-            let title = v.pointer_mut("/result/result/value")?.take();
+            let title = v
+                .pointer_mut("/result/result/value")
+                .map(serde_json::Value::take);
             self.snapshot_pool
                 .lock()
                 .await
                 .insert(id.to_owned(), (target, socket));
             return match title {
-                serde_json::Value::String(t) => Some(t),
+                Some(serde_json::Value::String(t)) => Some(t),
                 _ => None,
             };
         }
@@ -2170,15 +2194,11 @@ impl CdpStateCollector {
                         .insert(id.to_owned(), (target, socket));
                     return Ok(page);
                 }
-                Err(e) if e.is::<tokio_tungstenite::tungstenite::Error>() => {}
+                Err(e) if snapshot_failure_reason(&e) != "DOCUMENT_CHANGED" => {}
                 Err(e) => return Err(e),
             }
         }
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async_with_config(url, None, true),
-        )
-        .await??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(url)).await??;
         let page = Self::read_snapshot(&mut socket, None).await?;
         self.snapshot_pool
             .lock()
@@ -2468,8 +2488,11 @@ impl CdpStateCollector {
                       ...Array.from(walkRoot.querySelectorAll?.('*') || [])
                     ];
                 for (const element of elements) {
+                  const isCandidate = interactiveCandidate(element);
+                  const isContainer = !!element.shadowRoot || element.tagName === 'IFRAME';
+                  if (!isCandidate && !isContainer) continue;
                   const path = `${prefix}${pathFor(element)}`;
-                  if (interactiveCandidate(element) && !visited.has(`${frameId}:${path}`)) {
+                  if (isCandidate && !visited.has(`${frameId}:${path}`)) {
                     visited.add(`${frameId}:${path}`);
                     candidates.push({ element, path, frameId, offsetX, offsetY });
                   }
@@ -2638,9 +2661,10 @@ impl CdpStateCollector {
                 tokio::time::Instant::now() < response_deadline,
                 "CDP Runtime.evaluate timed out"
             );
-            let message = message?;
-            let Message::Text(text) = message else {
-                continue;
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
             };
             // Decode the large target list directly into its final types instead
             // of allocating and tearing down an intermediate JSON tree.
@@ -2780,17 +2804,32 @@ impl CdpStateCollector {
         let page = self.tab_snapshot(session_id).await?;
         anyhow::ensure!(page.active_tab_id == tab_id, "STALE_TAB");
         let ws = &page.active_websocket_url;
+        self.invalidate_tab_cache(session_id).await;
         if delta == 0 {
             Self::cdp_command_with_params(ws, "Page.reload", 406, serde_json::json!({})).await?;
         } else {
             anyhow::ensure!(matches!(delta, -1 | 1), "INVALID_HISTORY_STEP");
-            let history = Self::cdp_command_with_params(
-                ws,
-                "Page.getNavigationHistory",
-                407,
-                serde_json::json!({}),
+            Self::require_loopback_websocket(ws)?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            let (mut socket, _) = tokio::time::timeout_at(deadline, connect_ws(ws))
+                .await
+                .map_err(|_| anyhow::anyhow!("CDP history websocket connection timed out"))??;
+            let rpc = |id: i64, method: &str, params: serde_json::Value| {
+                serde_json::json!({"id": id, "method": method, "params": params}).to_string()
+            };
+            tokio::time::timeout_at(
+                deadline,
+                socket.send(Message::Text(rpc(
+                    407,
+                    "Page.getNavigationHistory",
+                    serde_json::json!({}),
+                ))),
             )
-            .await?;
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP Page.getNavigationHistory timed out"))??;
+            let history =
+                Self::wait_cdp_reply(&mut socket, 407, "Page.getNavigationHistory", deadline)
+                    .await?;
             let entry = history["currentIndex"]
                 .as_i64()
                 .and_then(|i| i.checked_add(i64::from(delta)))
@@ -2798,15 +2837,49 @@ impl CdpStateCollector {
                 .and_then(|i| history["entries"].get(i))
                 .and_then(|e| e["id"].as_i64())
                 .context("NO_HISTORY_ENTRY")?;
-            Self::cdp_command_with_params(
-                ws,
-                "Page.navigateToHistoryEntry",
-                408,
-                serde_json::json!({"entryId":entry}),
+            tokio::time::timeout_at(
+                deadline,
+                socket.send(Message::Text(rpc(
+                    408,
+                    "Page.navigateToHistoryEntry",
+                    serde_json::json!({"entryId": entry}),
+                ))),
             )
-            .await?;
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP Page.navigateToHistoryEntry timed out"))??;
+            Self::wait_cdp_reply(&mut socket, 408, "Page.navigateToHistoryEntry", deadline).await?;
         }
         Ok(())
+    }
+
+    async fn wait_cdp_reply(
+        socket: &mut SnapshotSocket,
+        expected_id: i64,
+        method: &str,
+        deadline: tokio::time::Instant,
+    ) -> anyhow::Result<serde_json::Value> {
+        while let Some(message) = tokio::time::timeout_at(deadline, socket.next())
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP {method} timed out"))?
+        {
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let response: serde_json::Value = serde_json::from_str(&text)?;
+            if response.get("id").and_then(serde_json::Value::as_i64) != Some(expected_id) {
+                continue;
+            }
+            if let Some(error) = response.get("error") {
+                anyhow::bail!("CDP {method} failed: {error}");
+            }
+            return response
+                .get("result")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("CDP {method} response has no result"));
+        }
+        anyhow::bail!("CDP websocket closed before {method} completed")
     }
 
     pub async fn navigate(&self, session_id: &str, url: &str) -> anyhow::Result<()> {
@@ -2814,17 +2887,15 @@ impl CdpStateCollector {
             url.starts_with("http://") || url.starts_with("https://") || url == "about:blank",
             NavigationFailure("URL_SCHEME_REJECTED")
         );
+        self.invalidate_tab_cache(session_id).await;
         let websocket_url = self
             .active_page_websocket(session_id)
             .await
             .context(NavigationFailure("ACTIVE_PAGE_UNAVAILABLE"))?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .context(NavigationFailure("WEBSOCKET_CONNECT_TIMEOUT"))?
-        .context(NavigationFailure("WEBSOCKET_TRANSPORT_ERROR"))?;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(&websocket_url))
+            .await
+            .context(NavigationFailure("WEBSOCKET_CONNECT_TIMEOUT"))?
+            .context(NavigationFailure("WEBSOCKET_TRANSPORT_ERROR"))?;
         socket
             .send(Message::Text(
                 serde_json::json!({
@@ -2890,12 +2961,9 @@ impl CdpStateCollector {
 
     pub async fn reload(&self, session_id: &str, ignore_cache: bool) -> anyhow::Result<()> {
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
         socket
             .send(Message::Text(
                 serde_json::json!({
@@ -2915,9 +2983,10 @@ impl CdpStateCollector {
                 tokio::time::Instant::now() < response_deadline,
                 "CDP Page.reload timed out"
             );
-            let message = message?;
-            let Message::Text(text) = message else {
-                continue;
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
             };
             let response: serde_json::Value = serde_json::from_str(&text)?;
             if response.get("id").and_then(serde_json::Value::as_i64) != Some(3) {
@@ -2977,12 +3046,9 @@ impl CdpStateCollector {
             .min_by_key(|(priority, _)| *priority)
             .map(|(_, websocket)| websocket)
             .ok_or_else(|| anyhow::anyhow!("trusted Extension CDP target is unavailable"))?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("Extension CDP websocket connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("Extension CDP websocket connection timed out"))??;
         socket
             .send(Message::Text(
                 serde_json::json!({
@@ -3006,9 +3072,10 @@ impl CdpStateCollector {
                 tokio::time::Instant::now() < response_deadline,
                 "Extension Runtime.evaluate timed out"
             );
-            let message = message?;
-            let Message::Text(text) = message else {
-                continue;
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
             };
             let response: serde_json::Value = serde_json::from_str(&text)?;
             if response.get("id").and_then(serde_json::Value::as_i64) != Some(4) {
@@ -3133,8 +3200,8 @@ impl CdpStateCollector {
 
         let (path, element_id) = offscreen_candidate.expect("offscreen candidate checked");
         self.scroll_path_into_view(session_id, &path).await?;
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let fresh = self.collect_current_state(session_id).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (fresh, _) = self.collect_shared_for_input(session_id).await?;
         match self
             .resolve_target(session_id, &element_id, fresh.target_revision)
             .await
@@ -3143,8 +3210,8 @@ impl CdpStateCollector {
             Err(first_error) if first_error.to_string().contains("occluded") => {
                 // Sticky headers occasionally overlap center-scrolled elements; nudge up once.
                 let _ = self.scroll(session_id, -120).await;
-                tokio::time::sleep(Duration::from_millis(80)).await;
-                let nudged = self.collect_current_state(session_id).await?;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                let (nudged, _) = self.collect_shared_for_input(session_id).await?;
                 self.resolve_target(session_id, &element_id, nudged.target_revision)
                     .await
             }
@@ -3154,12 +3221,9 @@ impl CdpStateCollector {
 
     async fn scroll_path_into_view(&self, session_id: &str, path: &str) -> anyhow::Result<()> {
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP scroll-into-view connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP scroll-into-view connection timed out"))??;
         let requested_path = serde_json::to_string(path)?;
         let expression = r#"
           (() => {
@@ -3250,12 +3314,9 @@ impl CdpStateCollector {
         option_query: &str,
     ) -> anyhow::Result<DropdownSelectionProbe> {
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP select probe connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP select probe connection timed out"))??;
         let requested_path = serde_json::to_string(target_path)?;
         let requested_query = serde_json::to_string(option_query)?;
         let expression = r#"
@@ -3385,12 +3446,9 @@ impl CdpStateCollector {
         option_query: &str,
     ) -> anyhow::Result<Option<(i32, i32)>> {
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP dropdown option lookup timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP dropdown option lookup timed out"))??;
         let requested_query = serde_json::to_string(option_query)?;
         let expression = r#"
           (() => {
@@ -3562,12 +3620,9 @@ impl CdpStateCollector {
             target.evaluated.path.clone()
         };
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP file upload connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP file upload connection timed out"))??;
         let requested_path = serde_json::to_string(&path)?;
         let expression = r#"
           (() => {
@@ -3676,12 +3731,9 @@ impl CdpStateCollector {
     /// Returns the current CSS viewport used by CDP input coordinates.
     pub async fn viewport_size(&self, session_id: &str) -> anyhow::Result<(f64, f64)> {
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP viewport connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP viewport connection timed out"))??;
         socket
             .send(Message::Text(
                 serde_json::json!({
@@ -3743,12 +3795,9 @@ impl CdpStateCollector {
             "scroll delta must be between 100 and 2000 pixels"
         );
         let websocket_url = self.active_page_websocket(session_id).await?;
-        let (mut socket, _) = timeout(
-            Duration::from_secs(3),
-            tokio_tungstenite::connect_async(websocket_url),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("CDP scroll connection timed out"))??;
+        let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
+            .await
+            .map_err(|_| anyhow::anyhow!("CDP scroll connection timed out"))??;
         let expression =
             format!("window.scrollBy({{top:{delta_y},left:0,behavior:'instant'}}); true");
         socket
@@ -3800,7 +3849,7 @@ impl CdpStateCollector {
         use std::fmt::Write;
         let mut out = String::with_capacity(44);
         write!(out, "target:{target_revision}:").unwrap();
-        append_hex(&mut out, &Sha256::digest(path.as_bytes())[..8]);
+        append_hex(&mut out, &digest(&SHA256, path.as_bytes()).as_ref()[..8]);
         out
     }
 
@@ -3830,7 +3879,7 @@ impl CdpStateCollector {
         let bytes = serde_json::to_vec(identity).expect("primitive identity fields");
         let mut id = String::with_capacity(25);
         id.push('e');
-        append_hex(&mut id, &Sha256::digest(bytes)[..12]);
+        append_hex(&mut id, &digest(&SHA256, &bytes).as_ref()[..12]);
         id
     }
 
@@ -4371,13 +4420,23 @@ impl CdpStateCollector {
                 }
             }
         };
-        if self
-            .observe_region_events(session_id, &tab_snapshot.active_websocket_url, &mut page)
-            .await
-            .is_err()
+        let network_observation = self.browser_safety_observation(session_id).await;
+        if network_observation.fresh
+            && page.document_ready_state == "complete"
+            && !page.truncated
+            && !page.document_identity.is_empty()
+            && !tab_snapshot.active_tab_id.is_empty()
         {
-            // This optional evidence cannot weaken ordinary State/Action fences or make a failed
-            // observer look stable. Errors contain no page data and are not exported as evidence.
+            if self
+                .observe_region_events(session_id, &tab_snapshot.active_websocket_url, &mut page)
+                .await
+                .is_err()
+            {
+                // This optional evidence cannot weaken ordinary State/Action fences or make a failed
+                // observer look stable. Errors contain no page data and are not exported as evidence.
+                page.region_event_evidence_fresh = false;
+            }
+        } else {
             page.region_event_evidence_fresh = false;
         }
         if let Some(active) = tab_snapshot
@@ -4395,7 +4454,6 @@ impl CdpStateCollector {
             .for_each(Self::seal_semantic_context);
         Self::reject_semantically_ambiguous_targets(&mut page.targets);
         Self::seal_opaque_frames(&mut page, &tab_snapshot.active_tab_id);
-        let network_observation = self.browser_safety_observation(session_id).await;
         let network_quiet_millis =
             network_observation.network_quiet_millis_for_tab(&tab_snapshot.active_tab_id);
         let network_readiness_hash_bucket =
@@ -4839,8 +4897,20 @@ impl BrowserStateCollector for CdpStateCollector {
     }
 }
 
+pub(crate) async fn connect_ws(
+    url: impl AsRef<str>,
+) -> Result<
+    (
+        SnapshotSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    tokio_tungstenite::connect_async_with_config(url.as_ref(), None, true).await
+}
+
 fn hex_sha256(value: &[u8]) -> String {
-    hex_encode(&Sha256::digest(value))
+    hex_encode(digest(&SHA256, value).as_ref())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

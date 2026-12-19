@@ -7,7 +7,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 fn run_healthcheck(port: u16) -> Result<()> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -64,10 +66,13 @@ async fn serve() -> Result<()> {
         return run_healthcheck(port);
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|s| s.parse::<Targets>().ok())
+        .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(filter)
         .init();
 
     let bind_addr: SocketAddr = std::env::var("LITE_BIND_ADDR")
@@ -146,10 +151,11 @@ async fn serve() -> Result<()> {
     tracing::info!(
         %bind_addr,
         max_sessions,
-        "Agent Browser Cloud L0 Lite (pure Rust) listening: MCP at /mcp, REST at /api/v1/lite/*, health at /healthz"
+        "BrowserCloud Lite listening at http://{bind_addr} — UI at http://{bind_addr}/viewer (or /), MCP at /mcp, REST at /api/v1/lite/*, health at /healthz"
     );
 
     axum::serve(listener, app)
+        .tcp_nodelay(true)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 

@@ -132,7 +132,7 @@ async fn main() -> Result<()> {
     let fixture_url = format!("http://{fixture_host}:{fixture_port}/");
     let fixture_srv = tokio::spawn(async move {
         let app = Router::new().route("/", get(|| async { Html(FIXTURE_HTML) }));
-        let _ = axum::serve(fixture_listener, app).await;
+        let _ = axum::serve(fixture_listener, app).tcp_nodelay(true).await;
     });
 
     let client = Client::builder()

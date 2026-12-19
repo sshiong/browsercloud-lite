@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
+use ring::digest::{digest, SHA256};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -36,10 +36,11 @@ pub(crate) fn spawn(
     session_id: String,
     endpoint: String,
     observations: Arc<RwLock<HashMap<String, NativeDialogObservation>>>,
+    tab_cache: Arc<tokio::sync::Mutex<HashMap<String, (std::time::Instant, crate::TabSnapshot)>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let result = observe(&endpoint, &session_id, &observations).await;
+            let result = observe(&endpoint, &session_id, &observations, &tab_cache).await;
             mark_all_stale(&observations, &session_id).await;
             match result {
                 Ok(()) => tracing::warn!(session_id, "Native Dialog CDP observer closed"),
@@ -58,15 +59,13 @@ async fn observe(
     endpoint: &str,
     session_id: &str,
     observations: &Arc<RwLock<HashMap<String, NativeDialogObservation>>>,
+    tab_cache: &Arc<tokio::sync::Mutex<HashMap<String, (std::time::Instant, crate::TabSnapshot)>>>,
 ) -> anyhow::Result<()> {
     let websocket_url = browser_websocket(endpoint).await?;
     require_loopback_websocket(&websocket_url)?;
-    let (mut socket, _) = timeout(
-        Duration::from_secs(3),
-        tokio_tungstenite::connect_async(&websocket_url),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("CDP Native Dialog connection timed out"))??;
+    let (mut socket, _) = timeout(Duration::from_secs(3), crate::connect_ws(&websocket_url))
+        .await
+        .map_err(|_| anyhow::anyhow!("CDP Native Dialog connection timed out"))??;
 
     send_command(
         &mut socket,
@@ -100,6 +99,9 @@ async fn observe(
             Ok(None) => break,
             Err(_) => {
                 for cdp_session in target_by_session.keys() {
+                    if probe_commands.values().any(|s| s == cdp_session) {
+                        continue;
+                    }
                     let command_id = next_command_id;
                     next_command_id = next_command_id.saturating_add(1);
                     send_probe(&mut socket, command_id, cdp_session).await?;
@@ -108,14 +110,22 @@ async fn observe(
                 continue;
             }
         };
-        let Message::Text(text) = message? else {
-            continue;
+        let text = match message? {
+            Message::Text(text) => text,
+            Message::Close(_) => break,
+            _ => continue,
         };
         let event: serde_json::Value = serde_json::from_str(&text)?;
         if let Some(id) = event.get("id").and_then(serde_json::Value::as_i64) {
             if let Some(cdp_session) = page_enable_commands.remove(&id) {
                 if event.get("error").is_some() {
-                    anyhow::bail!("required Page.enable command failed");
+                    if let Some(tab_id) = target_by_session.remove(&cdp_session) {
+                        let mut guard = observations.write().await;
+                        if let Some(observation) = guard.get_mut(session_id) {
+                            observation.fresh_tab_ids.remove(&tab_id);
+                        }
+                    }
+                    continue;
                 }
                 let command_id = next_command_id;
                 next_command_id = next_command_id.saturating_add(1);
@@ -169,6 +179,7 @@ async fn observe(
                     128,
                 )?;
                 target_by_session.insert(attached_session.clone(), tab_id.clone());
+                tab_cache.lock().await.remove(session_id);
                 {
                     let mut guard = observations.write().await;
                     let observation = guard.entry(session_id.to_owned()).or_default();
@@ -191,6 +202,9 @@ async fn observe(
                     .pointer("/params/sessionId")
                     .and_then(serde_json::Value::as_str)
                 {
+                    tab_cache.lock().await.remove(session_id);
+                    probe_commands.retain(|_, s| s != detached_session);
+                    page_enable_commands.retain(|_, s| s != detached_session);
                     if let Some(tab_id) = target_by_session.remove(detached_session) {
                         let mut guard = observations.write().await;
                         let observation = guard.entry(session_id.to_owned()).or_default();
@@ -200,10 +214,9 @@ async fn observe(
                 }
             }
             "Page.javascriptDialogOpening" => {
-                let tab_id = target_by_session
-                    .get(cdp_session)
-                    .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("Dialog event has no attached Page Target"))?;
+                let Some(tab_id) = target_by_session.get(cdp_session).cloned() else {
+                    continue;
+                };
                 let dialog_type = event
                     .pointer("/params/type")
                     .and_then(serde_json::Value::as_str)
@@ -236,14 +249,15 @@ async fn observe(
                     .pointer("/params/url")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
-                let digest = Sha256::digest(
+                let digest = digest(
+                    &SHA256,
                     format!(
                         "native-dialog-v1\n{tab_id}\n{dialog_type}\n{message}\n{default_prompt}\n{nonce}"
                     )
                     .as_bytes(),
                 );
                 let dialog = NativeDialog {
-                    dialog_id: format!("dlg_{}", super::hex_encode(&digest[..10])),
+                    dialog_id: format!("dlg_{}", super::hex_encode(&digest.as_ref()[..10])),
                     tab_id: tab_id.clone(),
                     dialog_type,
                     message,
@@ -331,7 +345,11 @@ where
     if let Some(session_id) = session_id {
         command["sessionId"] = serde_json::Value::String(session_id.to_owned());
     }
-    socket.send(Message::Text(command.to_string())).await?;
+    timeout(
+        Duration::from_secs(2),
+        socket.send(Message::Text(command.to_string())),
+    )
+    .await??;
     Ok(())
 }
 

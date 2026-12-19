@@ -1224,9 +1224,14 @@ async fn rest_cdp_ws_proxy(
     let Ok(permit) = rt.agent_permit(&session_id).await else {
         return StatusCode::CONFLICT.into_response();
     };
-    let (upstream_ws, _) = match tokio_tungstenite::connect_async(&upstream_ws_url).await {
-        Ok(pair) => pair,
-        Err(_) => {
+    let (upstream_ws, _) = match tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio_tungstenite::connect_async_with_config(&upstream_ws_url, None, true),
+    )
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        _ => {
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "error": "CDP_UPSTREAM_CONNECT_FAILED" })),

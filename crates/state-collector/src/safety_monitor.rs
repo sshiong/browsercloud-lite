@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -95,7 +95,6 @@ impl BrowserTransactionPolicy {
     }
 
     fn canonical_hash(&self) -> String {
-        use sha2::{Digest, Sha256};
         let mut value = format!("browser-transaction-policy-v1\n{}\n", self.version);
         for origin in &self.expected_origins {
             value.push_str("O:");
@@ -112,7 +111,7 @@ impl BrowserTransactionPolicy {
             value.push_str(route);
             value.push('\n');
         }
-        format!("{:x}", Sha256::digest(value.as_bytes()))
+        super::hex_encode(digest(&SHA256, value.as_bytes()).as_ref())
     }
 }
 
@@ -699,10 +698,8 @@ fn unix_time_millis() -> u64 {
 }
 
 fn download_id(session_id: &str, guid: &str) -> String {
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{session_id}\n{guid}").as_bytes())
-    );
+    let digest =
+        super::hex_encode(digest(&SHA256, format!("{session_id}\n{guid}").as_bytes()).as_ref());
     format!("dld_{}", &digest[..20])
 }
 
@@ -842,12 +839,9 @@ async fn observe_browser(
     tracker: &mut ActivityTracker,
     transaction_policy: &BrowserTransactionPolicy,
 ) -> anyhow::Result<()> {
-    let (mut socket, _) = timeout(
-        Duration::from_secs(3),
-        tokio_tungstenite::connect_async(websocket_url),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("CDP browser safety connection timed out"))??;
+    let (mut socket, _) = timeout(Duration::from_secs(3), crate::connect_ws(websocket_url))
+        .await
+        .map_err(|_| anyhow::anyhow!("CDP browser safety connection timed out"))??;
 
     send_command(
         &mut socket,

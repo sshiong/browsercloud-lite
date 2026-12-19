@@ -9,8 +9,8 @@ use crate::store::AgentTokenRecord;
 use anyhow::{bail, ensure, Result};
 use futures_util::{SinkExt, StreamExt};
 use input_sandbox::{CdpDesktopInput, DesktopInput, InputKey};
+use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use state_collector::{diff_states, CurrentState, DiffOutcome, DropdownSelectionProbe};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -100,6 +100,31 @@ impl LiteRuntime {
             return Ok(
                 json!({"sessionId":session_id,"activeTabId":snapshot.active_tab_id,"tabs":snapshot.tabs,"tabLimit":self.limits.tab_budget}),
             );
+        }
+        match params.mode.as_str() {
+            "find" => {
+                ensure!(
+                    params
+                        .query
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|q| !q.is_empty()),
+                    "FIND_QUERY_REQUIRED"
+                );
+            }
+            "inspect" => {
+                ensure!(
+                    !params.element_ids.is_empty() && params.element_ids.len() <= 50,
+                    "INSPECT_ELEMENT_COUNT_INVALID"
+                );
+            }
+            "diff" => {
+                ensure!(
+                    params.since_state_version.is_some() || params.since_cursor.is_some(),
+                    "SINCE_STATE_VERSION_REQUIRED"
+                );
+            }
+            _ => {}
         }
         let state = self.refresh_state(session_id).await?;
         self.store
@@ -482,6 +507,7 @@ impl LiteRuntime {
         let mut previous_visual_hash: Option<String> = None;
         let mut stable_visual_count: u32 = 0;
         let required_visual_frames = params.stable_frames.unwrap_or(2).clamp(2, 5);
+        let needle_lc = params.text.as_deref().map(str::to_ascii_lowercase);
 
         loop {
             if last_activity_touch.elapsed() >= Duration::from_secs(5) {
@@ -517,9 +543,7 @@ impl LiteRuntime {
                     let ws_url = self.collector.active_page_websocket(session_id).await?;
                     let b64_png =
                         capture_cdp_screenshot(&ws_url, json!({ "format": "png" })).await?;
-                    let mut hasher = Sha256::new();
-                    hasher.update(b64_png.as_bytes());
-                    let frame_hash = hex_encode(&hasher.finalize());
+                    let frame_hash = hex_encode(digest(&SHA256, b64_png.as_bytes()).as_ref());
                     if previous_visual_hash.as_deref() == Some(frame_hash.as_str()) {
                         stable_visual_count = stable_visual_count.saturating_add(1);
                     } else {
@@ -543,19 +567,17 @@ impl LiteRuntime {
                         .as_deref()
                         .map(|needle| state.title.contains(needle))
                         .unwrap_or(true);
-                    let text_ok = params
-                        .text
+                    let text_ok = needle_lc
                         .as_deref()
-                        .map(|needle| {
-                            let needle_lc = needle.to_ascii_lowercase();
-                            state.title.to_ascii_lowercase().contains(&needle_lc)
+                        .map(|needle_lc| {
+                            state.title.to_ascii_lowercase().contains(needle_lc)
                                 || state.targets.iter().any(|t| {
                                     t.visible
                                         && !t.sensitive
                                         && (t.name.as_deref().is_some_and(|n| {
-                                            n.to_ascii_lowercase().contains(&needle_lc)
+                                            n.to_ascii_lowercase().contains(needle_lc)
                                         }) || t.value.as_deref().is_some_and(|v| {
-                                            v.to_ascii_lowercase().contains(&needle_lc)
+                                            v.to_ascii_lowercase().contains(needle_lc)
                                         }))
                                 })
                         })
@@ -569,8 +591,11 @@ impl LiteRuntime {
                 }
             };
             let left = deadline.saturating_duration_since(Instant::now());
-            if ready || left.is_zero() {
-                return Ok((ready && !left.is_zero(), state));
+            if ready {
+                return Ok((true, state));
+            }
+            if left.is_zero() {
+                return Ok((false, state));
             }
             previous_hash = Some(state.content_hash.clone());
             if left <= Duration::from_millis(12) {
@@ -1139,6 +1164,24 @@ pub(super) fn parse_input_key(raw: &str) -> Result<InputKey> {
         "Control" => Ok(InputKey::Control),
         "Alt" => Ok(InputKey::Alt),
         "Meta" => Ok(InputKey::Meta),
+        "Home" => Ok(InputKey::Home),
+        "End" => Ok(InputKey::End),
+        "PageUp" => Ok(InputKey::PageUp),
+        "PageDown" => Ok(InputKey::PageDown),
+        "Insert" => Ok(InputKey::Insert),
+        "Space" => Ok(InputKey::Character(" ".to_owned())),
+        "F1" => Ok(InputKey::F1),
+        "F2" => Ok(InputKey::F2),
+        "F3" => Ok(InputKey::F3),
+        "F4" => Ok(InputKey::F4),
+        "F5" => Ok(InputKey::F5),
+        "F6" => Ok(InputKey::F6),
+        "F7" => Ok(InputKey::F7),
+        "F8" => Ok(InputKey::F8),
+        "F9" => Ok(InputKey::F9),
+        "F10" => Ok(InputKey::F10),
+        "F11" => Ok(InputKey::F11),
+        "F12" => Ok(InputKey::F12),
         single if single.chars().count() == 1 => Ok(InputKey::Character(single.to_owned())),
         _ => bail!("KEY_UNSUPPORTED"),
     }
@@ -1213,7 +1256,7 @@ fn compact_tree_payload(state: &CurrentState) -> Value {
 async fn capture_cdp_screenshot(ws_url: &str, params: Value) -> Result<String> {
     let (mut socket, _) = timeout(
         Duration::from_secs(3),
-        tokio_tungstenite::connect_async(ws_url),
+        tokio_tungstenite::connect_async_with_config(ws_url, None, true),
     )
     .await
     .map_err(|_| anyhow::anyhow!("CDP_SCREENSHOT_CONNECT_TIMEOUT"))??;
@@ -1222,17 +1265,18 @@ async fn capture_cdp_screenshot(ws_url: &str, params: Value) -> Result<String> {
         "method": "Page.captureScreenshot",
         "params": params,
     });
-    socket.send(Message::Text(payload.to_string())).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while let Some(msg) = timeout(Duration::from_secs(5), socket.next())
+    tokio::time::timeout_at(deadline, socket.send(Message::Text(payload.to_string())))
+        .await
+        .map_err(|_| anyhow::anyhow!("CDP_SCREENSHOT_TIMEOUT"))??;
+    while let Some(msg) = tokio::time::timeout_at(deadline, socket.next())
         .await
         .map_err(|_| anyhow::anyhow!("CDP_SCREENSHOT_TIMEOUT"))?
     {
-        if tokio::time::Instant::now() >= deadline {
-            bail!("CDP_SCREENSHOT_TIMEOUT");
-        }
-        let Message::Text(text) = msg? else {
-            continue;
+        let text = match msg? {
+            Message::Text(text) => text,
+            Message::Close(_) => break,
+            _ => continue,
         };
         let value: Value = serde_json::from_str(&text)?;
         if value.get("id").and_then(Value::as_i64) != Some(901) {

@@ -4,12 +4,13 @@
 
 use crate::security::hex_encode;
 use anyhow::{bail, ensure, Context, Result};
+use ring::digest::{Context as DigestContext, SHA256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
 
 /// Disposable Chromium cache directories excluded from Profile checkpoints (Section 5.5).
 /// Critical State (Cookies, Local Storage, IndexedDB, Preferences, Session Storage) and
@@ -74,7 +75,7 @@ pub(crate) fn chunk_path(checkpoints_root: &Path, sha256: &str) -> Result<PathBu
 }
 
 fn compute_v2_manifest_digest(files: &[ChunkFileEntry]) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = DigestContext::new(&SHA256);
     for entry in files {
         hasher.update(entry.rel_path.as_bytes());
         hasher.update(b"\0");
@@ -83,7 +84,7 @@ fn compute_v2_manifest_digest(files: &[ChunkFileEntry]) -> String {
         hasher.update(entry.raw_bytes.to_string().as_bytes());
         hasher.update(b"\n");
     }
-    hex_encode(&hasher.finalize())
+    hex_encode(hasher.finish().as_ref())
 }
 
 pub fn save_profile_checkpoint(
@@ -123,7 +124,7 @@ pub fn save_profile_checkpoint(
             if let Some(parent) = cpath.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let tmp_chunk = cpath.with_extension(format!("zst.tmp.{}", std::process::id()));
+            let tmp_chunk = cpath.with_extension(format!("zst.tmp.{}", Uuid::new_v4().simple()));
             {
                 let mut src = File::open(&disk_path)?;
                 let dst = File::create(&tmp_chunk)?;
@@ -132,18 +133,19 @@ pub fn save_profile_checkpoint(
                 let mut dst = encoder.finish()?;
                 dst.flush()?;
             }
-            let cbytes = fs::metadata(&tmp_chunk)?.len();
             if cpath.exists() {
                 let _ = fs::remove_file(&tmp_chunk);
                 reused_chunks += 1;
+                fs::metadata(&cpath)?.len()
             } else {
+                let len = fs::metadata(&tmp_chunk)?.len();
                 fs::rename(&tmp_chunk, &cpath)?;
                 if seen_new_hashes.insert(sha256.clone()) {
                     new_chunks += 1;
-                    new_bytes += cbytes;
+                    new_bytes += len;
                 }
+                len
             }
-            cbytes
         };
 
         total_raw_bytes += raw_bytes;
@@ -268,7 +270,7 @@ fn restore_v2_chunks(
             fs::create_dir_all(p)?;
         }
         let mut out = File::create(&dest)?;
-        let mut hasher = Sha256::new();
+        let mut hasher = DigestContext::new(&SHA256);
         let mut buf = [0u8; 16 * 1024];
         let mut written = 0u64;
         loop {
@@ -285,7 +287,7 @@ fn restore_v2_chunks(
             written += n as u64;
         }
         out.flush()?;
-        let actual_sha = hex_encode(&hasher.finalize());
+        let actual_sha = hex_encode(hasher.finish().as_ref());
         ensure!(
             actual_sha == entry.sha256 && written == entry.raw_bytes,
             "PROFILE_CHUNK_INTEGRITY_MISMATCH"
@@ -310,6 +312,11 @@ fn restore_v1_archive(
     let mut archive = tar::Archive::new(decoder);
     for entry in archive.entries()? {
         let mut entry = entry?;
+        let etype = entry.header().entry_type();
+        ensure!(
+            etype.is_file() || etype.is_dir(),
+            "PROFILE_ARCHIVE_UNSAFE_PATH"
+        );
         let rel = entry.path()?.into_owned();
         ensure!(is_safe_relative_path(&rel), "PROFILE_ARCHIVE_UNSAFE_PATH");
         let dest = staging_dir.join(&rel);
@@ -360,7 +367,9 @@ fn collect_filtered_files(
 }
 
 fn is_safe_relative_path(path: &Path) -> bool {
-    !path.is_absolute()
+    !path.as_os_str().is_empty()
+        && !path.is_absolute()
+        && path.components().any(|c| matches!(c, Component::Normal(_)))
         && path
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
@@ -368,7 +377,7 @@ fn is_safe_relative_path(path: &Path) -> bool {
 
 fn hash_file(path: &Path) -> Result<(String, u64)> {
     let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
+    let mut hasher = DigestContext::new(&SHA256);
     let mut buf = [0u8; 16 * 1024];
     let mut total = 0u64;
     loop {
@@ -379,7 +388,7 @@ fn hash_file(path: &Path) -> Result<(String, u64)> {
         hasher.update(&buf[..n]);
         total += n as u64;
     }
-    Ok((hex_encode(&hasher.finalize()), total))
+    Ok((hex_encode(hasher.finish().as_ref()), total))
 }
 
 #[cfg(test)]
@@ -465,6 +474,60 @@ mod tests {
             b"cookie-bytes-v1"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_empty_dot_and_symlink_archive_entries() {
+        assert!(!is_safe_relative_path(Path::new("")));
+        assert!(!is_safe_relative_path(Path::new(".")));
+        assert!(is_safe_relative_path(Path::new("Default/Cookies")));
+
+        let root = std::env::temp_dir().join(format!("lite-v1-sym-{}", Uuid::new_v4().simple()));
+        let archive_dir = root.join("prf_sym");
+        let staging = root.join("staging");
+        fs::create_dir_all(&archive_dir).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let archive_path = archive_dir.join("chk_sym.tar.zst");
+
+        let mut raw_tar = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut raw_tar);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder
+                .append_link(&mut header, "evil-link", "/etc/passwd")
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        {
+            let f = File::create(&archive_path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(f, 1).unwrap();
+            enc.write_all(&raw_tar).unwrap();
+            enc.finish().unwrap();
+        }
+        let (archive_sha256, archive_bytes) = hash_file(&archive_path).unwrap();
+        let manifest = CheckpointManifest {
+            version: 1,
+            checkpoint_id: "chk_sym".into(),
+            profile_id: "prf_sym".into(),
+            archive_sha256,
+            archive_bytes,
+            file_count: 1,
+            excluded_dirs: vec![],
+            committed: true,
+            files: vec![],
+            reused_chunks: 0,
+            new_chunks: 0,
+            new_bytes: 0,
+            total_raw_bytes: 0,
+        };
+        let err = restore_v1_archive(&archive_dir, &manifest, &staging)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("PROFILE_ARCHIVE_UNSAFE_PATH"), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
 }
