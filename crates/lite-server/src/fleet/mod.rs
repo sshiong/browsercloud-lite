@@ -226,7 +226,11 @@ pub async fn serve(path: PathBuf, shutdown: impl std::future::Future<Output = ()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| "/usr/bin/chromium".into()),
                 max_sessions: node.capacity,
-                warm_pool_size: node.warm_pool,
+                warm_pool_size: if node.proxy_ref.is_some() {
+                    0
+                } else {
+                    node.warm_pool
+                },
                 allowed_hosts: if ep.port == 443 {
                     vec![ep.authority(), ep.address.clone()]
                 } else {

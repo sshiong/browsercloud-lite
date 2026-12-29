@@ -325,6 +325,8 @@ pub struct LiteRuntime {
     capacity_lock: Arc<Mutex<()>>,
     temporary_private_grants:
         Arc<std::sync::Mutex<HashMap<String, Vec<TemporaryPrivateHostGrant>>>>,
+    warm_transition: Arc<Mutex<()>>,
+    warm_demand: Arc<std::sync::Mutex<Instant>>,
     warm_pool: Arc<Mutex<Vec<WarmInstance>>>,
     backpressure: Arc<Mutex<GradedBackpressure>>,
     sys: Arc<Mutex<sysinfo::System>>,
@@ -377,6 +379,8 @@ impl LiteRuntime {
             in_flight_ops: Arc::new(std::sync::Mutex::new(HashMap::new())),
             capacity_lock: Arc::new(Mutex::new(())),
             temporary_private_grants: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            warm_transition: Arc::default(),
+            warm_demand: Arc::new(std::sync::Mutex::new(Instant::now())),
             warm_pool: Arc::new(Mutex::new(Vec::new())),
             backpressure: Arc::new(Mutex::new(GradedBackpressure::new(
                 12,
@@ -541,7 +545,9 @@ impl LiteRuntime {
     /// empty profile directory and is never returned to the pool after being assigned to any user
     /// or session.
     pub async fn replenish_warm_pool(&self) {
-        if self.config.warm_pool_size == 0 {
+        if self.config.warm_pool_size == 0
+            || self.warm_demand.lock().unwrap().elapsed() >= Duration::from_secs(300)
+        {
             return;
         }
         let bp = self.backpressure_snapshot().await;
@@ -553,14 +559,19 @@ impl LiteRuntime {
             self.config.warm_pool_size.saturating_sub(current)
         };
         for _ in 0..needed {
-            let _capacity = self.capacity_lock.lock().await;
-            let running = self.store.count_running_sessions_total().unwrap_or(0) as usize;
+            let _transition = self.warm_transition.lock().await;
+            let capacity = self.capacity_lock.lock().await;
+            let running = self
+                .store
+                .count_running_sessions_total()
+                .unwrap_or(self.config.max_sessions) as usize;
             let warm_now = self.warm_pool.lock().await.len();
             if warm_now >= self.config.warm_pool_size
                 || running + warm_now >= self.config.max_sessions as usize
             {
                 break;
             }
+            drop(capacity);
             let warm_id = format!("ses_warm_{}", &Uuid::new_v4().simple().to_string()[..12]);
             let profile_dir = self.config.data_dir.join("profiles").join(&warm_id);
             let cache_dir = self.config.data_dir.join("cache").join(&warm_id);
@@ -990,7 +1001,8 @@ impl LiteRuntime {
     /// backpressure.
     pub async fn maintenance_tick(&self) {
         let pressured = !self.sample_pressure().await.accepts_new_sessions;
-        if pressured {
+        if pressured || self.warm_demand.lock().unwrap().elapsed() >= Duration::from_secs(300) {
+            let _transition = self.warm_transition.lock().await;
             let retired = std::mem::take(&mut *self.warm_pool.lock().await);
             for old in retired {
                 if self.supervisor.stop(&old.warm_id).await.is_ok() {
@@ -1282,9 +1294,12 @@ impl LiteRuntime {
             // Clean Warm Pool handoff: only for brand-new empty profiles with no custom proxy, and
             // each warm instance is consumed once and never returned to the pool.
             let claimed_warm = if profile_is_fresh && record.proxy_url.is_none() {
-                let mut pool = self.warm_pool.lock().await;
+                *self.warm_demand.lock().unwrap() = Instant::now();
                 let mut valid = None;
-                while let Some(candidate) = pool.pop() {
+                loop {
+                    let Some(candidate) = self.warm_pool.lock().await.pop() else {
+                        break;
+                    };
                     if matches!(
                         self.supervisor.health(&candidate.warm_id).await,
                         Ok(RuntimeHealth::Healthy)
@@ -1321,17 +1336,23 @@ impl LiteRuntime {
                 } else {
                     // A proxy or existing profile cannot adopt a clean browser. Evict
                     // surplus prewarmed instances before consuming a cold slot.
-                    let capacity = self.capacity_lock.lock().await;
-                    let running = self.store.count_running_sessions_total()? as usize;
-                    let mut pool = self.warm_pool.lock().await;
-                    while running + pool.len() > self.config.max_sessions as usize {
-                        let Some(old) = pool.pop() else { break };
-                        self.supervisor.stop(&old.warm_id).await?;
-                        let _ = tokio::fs::remove_dir_all(old.profile_dir).await;
-                        let _ = tokio::fs::remove_dir_all(old.cache_dir).await;
+                    if self.config.warm_pool_size > 0 {
+                        let _transition = self.warm_transition.lock().await;
+                        let running = self.store.count_running_sessions_total()? as usize;
+                        let spare = (self.config.max_sessions as usize).saturating_sub(running);
+                        loop {
+                            let old = {
+                                let mut pool = self.warm_pool.lock().await;
+                                if pool.len() <= spare {
+                                    break;
+                                }
+                                pool.pop().unwrap()
+                            };
+                            self.supervisor.stop(&old.warm_id).await?;
+                            let _ = tokio::fs::remove_dir_all(old.profile_dir).await;
+                            let _ = tokio::fs::remove_dir_all(old.cache_dir).await;
+                        }
                     }
-                    drop(pool);
-                    drop(capacity);
                     let cache_dir = self.config.data_dir.join("cache").join(&record.session_id);
                     std::fs::create_dir_all(&profile_dir)?;
                     std::fs::create_dir_all(&cache_dir)?;
