@@ -370,6 +370,7 @@ impl Options {
 // The producer never waits for viewers. Late subscribers can see the latest
 // static frame, and each encoding is materialized at most once per frame.
 struct Frame {
+    number: u64,
     data: String,
     metadata: Value,
     text: OnceLock<String>,
@@ -493,8 +494,9 @@ fn subscribe(
         audience,
     });
     let url = url.to_owned();
+    let metrics = live.metrics.clone();
     tokio::spawn(async move {
-        if let Err(err) = capture(&url, tx, cfg_rx).await {
+        if let Err(err) = capture(&url, tx, cfg_rx, metrics).await {
             tracing::debug!(error = %err, "screencast capture ended");
         }
     });
@@ -522,6 +524,7 @@ async fn capture(
     url: &str,
     tx: Arc<watch::Sender<Latest>>,
     mut cfg_rx: watch::Receiver<StreamConfig>,
+    metrics: Arc<LiteMetrics>,
 ) -> Result<()> {
     let (mut cdp, _) = timeout(
         Duration::from_secs(3),
@@ -535,6 +538,7 @@ async fn capture(
     let mut cfg = *cfg_rx.borrow_and_update();
     let mut nth = 1u32;
     let mut burst = 0;
+    let mut number = 0;
     let mut previous = tokio::time::Instant::now();
     let mut restart = true;
     loop {
@@ -560,7 +564,7 @@ async fn capture(
             _=tx.closed()=>break,
             changed=cfg_rx.changed()=>{
                 if changed.is_err(){break}
-                cfg=*cfg_rx.borrow_and_update();
+                cfg = *cfg_rx.borrow_and_update();
                 nth=1;
                 restart=true;
                 continue;
@@ -607,7 +611,12 @@ async fn capture(
             }
         }
         previous = now;
+        number += 1;
+        metrics
+            .frames_captured
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let frame = Frame {
+            number,
             data,
             metadata: v.params.metadata,
             text: OnceLock::new(),
@@ -632,19 +641,22 @@ async fn write_view(
     mut frames: watch::Receiver<Latest>,
     mut replies: mpsc::Receiver<WriteCmd>,
     mut options: Options,
+    metrics: Arc<LiteMetrics>,
 ) -> Result<()> {
+    let mut previous = None;
     let mut boost_until = tokio::time::Instant::now();
     let mut next = tokio::time::Instant::now();
     let mut pending = false;
     let mut ended = false;
     let mut deadline = next;
     loop {
+        let mut sent = None;
         let out = tokio::select! {
             biased;
             cmd=replies.recv()=>{
                 let cmd=cmd.context("DISCONNECTED")?;
                 if let Some(rx)=cmd.swap {
-                    frames=rx;
+                    frames=rx;previous=None;
                     pending=false;
                     ended=false;
                     next=tokio::time::Instant::now();
@@ -669,7 +681,9 @@ async fn write_view(
                 let period=Duration::from_secs_f64(1./fps as f64);
                 next=if now-next>Duration::from_millis(2){now+period}else{next+period};
                 let frame=frames.borrow_and_update().clone().context("FRAME_MISSING")?;
-                frame.message(options.format=="jpeg")?
+                let out=frame.message(options.format=="jpeg")?;
+                sent=Some((frame.number,match &out{ Message::Binary(b)=>b.len(),Message::Text(t)=>t.len(),_=>0}));
+                out
             }
             _=tokio::time::sleep_until(deadline),if ended=>bail!("CAPTURE_ENDED"),
             changed=frames.changed(),if !pending && !ended=>{
@@ -681,6 +695,16 @@ async fn write_view(
         // A blocked write already consumes the frame budget. The watch
         // channel retains only the newest frame while the transport drains.
         timeout(Duration::from_millis(500), sink.send(out)).await??;
+        if let Some((number, len)) = sent {
+            use std::sync::atomic::Ordering::Relaxed;
+            if let Some(n) = previous.replace(number) {
+                metrics
+                    .frames_skipped
+                    .fetch_add(number.saturating_sub(n + 1), Relaxed);
+            }
+            metrics.frames_sent.fetch_add(1, Relaxed);
+            metrics.frame_bytes.fetch_add(len as u64, Relaxed);
+        }
     }
 }
 
@@ -727,7 +751,13 @@ pub(crate) async fn upgrade(
         let (tx, replies) = mpsc::channel(64);
         // Finish in-flight input before releasing ownership, even if the
         // outgoing socket stalls while a key-down acknowledgement is pending.
-        let writer = tokio::spawn(write_view(sink, frames, replies, options.clone()));
+        let writer = tokio::spawn(write_view(
+            sink,
+            frames,
+            replies,
+            options.clone(),
+            rt.metrics.clone(),
+        ));
         let mut options = options;
         let mut permit = None;
         let read = async {

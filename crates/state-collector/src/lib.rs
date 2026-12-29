@@ -4366,6 +4366,10 @@ fn page_stability_hash_bucket(page_stability: &PageStability) -> [u8; 4] {
     ]
 }
 
+static COUNT_CDP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn snapshot_requests() -> u64 {
+    COUNT_CDP.load(std::sync::atomic::Ordering::Relaxed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

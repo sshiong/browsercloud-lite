@@ -101,6 +101,16 @@ impl Default for EventBus {
 
 #[derive(Default)]
 pub struct LiteMetrics {
+    pub warm_eligible: AtomicU64,
+    pub warm_hits: AtomicU64,
+    pub frames_captured: AtomicU64,
+    pub frames_sent: AtomicU64,
+    pub frames_skipped: AtomicU64,
+    pub frame_bytes: AtomicU64,
+    pub full_collect: AtomicU64,
+    pub region_collect: AtomicU64,
+    pub collect_us: AtomicU64,
+
     pub requests_total: AtomicU64,
     pub mcp_calls_total: AtomicU64,
     pub cdp_proxy_active: AtomicU64,
@@ -143,7 +153,7 @@ impl LiteMetrics {
              browsercloud_lite_cdp_proxy_active {}\n\
              # HELP browsercloud_lite_cdp_proxy_total Total authenticated CDP proxy connections\n\
              # TYPE browsercloud_lite_cdp_proxy_total counter\n\
-             browsercloud_lite_cdp_proxy_total {}\n",
+             browsercloud_lite_cdp_proxy_total {}\nbrowsercloud_lite_warm_eligible_total {}\nbrowsercloud_lite_warm_hits_total {}\nbrowsercloud_lite_frames_captured_total {}\nbrowsercloud_lite_frames_sent_total {}\nbrowsercloud_lite_frames_skipped_total {}\nbrowsercloud_lite_frame_bytes_total {}\nbrowsercloud_lite_full_collect_total {}\nbrowsercloud_lite_region_collect_total {}\nbrowsercloud_lite_collect_us_total {}\n",
             self.requests_total.load(Ordering::Relaxed),
             self.mcp_calls_total.load(Ordering::Relaxed),
             running_sessions,
@@ -153,6 +163,16 @@ impl LiteMetrics {
             events_published,
             self.cdp_proxy_active.load(Ordering::Relaxed),
             self.cdp_proxy_total.load(Ordering::Relaxed),
+    self.warm_eligible.load(Ordering::Relaxed),
+    self.warm_hits.load(Ordering::Relaxed),
+    self.frames_captured.load(Ordering::Relaxed),
+    self.frames_sent.load(Ordering::Relaxed),
+    self.frames_skipped.load(Ordering::Relaxed),
+    self.frame_bytes.load(Ordering::Relaxed),
+    self.full_collect.load(Ordering::Relaxed),
+    self.region_collect.load(Ordering::Relaxed),
+    self.collect_us.load(Ordering::Relaxed),
+
         )
     }
 }

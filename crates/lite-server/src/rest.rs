@@ -184,13 +184,14 @@ async fn metrics_prometheus(State(rt): State<Arc<LiteRuntime>>) -> Response {
     };
     let running = rt.store.count_running_sessions_total().unwrap_or(0) as u64;
     let warm = rt.warm_pool_len().await as u64;
-    let body = rt.metrics.render_prometheus(
+    let mut body = rt.metrics.render_prometheus(
         running,
         warm,
         rt.config.max_sessions as u64,
         level,
         rt.events.total_published(),
     );
+    body.push_str(&format!("browsercloud_lite_sqlite_changed_rows_total {}\nbrowsercloud_lite_async_tasks {}\nbrowsercloud_lite_snapshot_cdp_total {}\nbrowsercloud_lite_input_cdp_total {}\n",rt.store.changed_rows(),tokio::runtime::Handle::current().metrics().num_alive_tasks(),state_collector::snapshot_requests(),input_sandbox::input_requests()));
     (
         StatusCode::OK,
         [(

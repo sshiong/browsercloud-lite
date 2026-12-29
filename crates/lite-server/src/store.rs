@@ -130,6 +130,9 @@ pub(crate) enum Reservation {
 }
 
 impl LiteStore {
+    pub(crate) fn changed_rows(&self) -> u64 {
+        self.conn.lock().unwrap().total_changes()
+    }
     pub(crate) fn reserve_action(&self, scope: &str, request: &str) -> Result<Reservation> {
         let mut db = self.conn.lock().expect("sqlite mutex poisoned");
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

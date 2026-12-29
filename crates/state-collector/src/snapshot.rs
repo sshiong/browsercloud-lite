@@ -38,6 +38,7 @@ impl CdpStateCollector {
         let _guard = lock.try_lock().ok()?;
         let (target, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::time::timeout_at(
             deadline,
             socket.send(Message::Text(r#"{"id":8,"method":"Runtime.evaluate","params":{"expression":"[document.title.slice(0,1024),location.href]","returnByValue":true,"throwOnSideEffect":true}}"#.to_owned())),
@@ -537,6 +538,7 @@ impl CdpStateCollector {
         };
         let response_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let document_identity = Self::query_document_identity(socket, 3, response_deadline).await?;
+        COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::time::timeout_at(response_deadline, socket.send(Message::Text(payload)))
             .await
             .map_err(|_| anyhow::anyhow!("CDP Runtime.evaluate timed out"))??;
@@ -626,6 +628,7 @@ impl CdpStateCollector {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::time::timeout_at(
             deadline,
             socket.send(Message::Text(

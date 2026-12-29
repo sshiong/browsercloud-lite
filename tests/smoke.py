@@ -32,7 +32,7 @@ class Handler(http.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/drop":
-            self.close_connection=True
+            self.close_connection = True
             return
         if self.path == "/large":
             self.send_response(200)
@@ -88,7 +88,7 @@ def call(path, data=None, status=200, auth=None, method=None):
         method=method,
     )
     try:
-        r = opener.open(req, timeout=320 if stage=="waits" else 60)
+        r = opener.open(req, timeout=320 if stage == "waits" else 60)
     except urllib.error.HTTPError as e:
         r = e
     raw = r.read()
@@ -151,96 +151,210 @@ def test():
         except OSError:
             time.sleep(0.05)
     assert results["health"] == "UP"
-    if stage=='tokens':
-        subprocess.run([sys.executable,'tests/turn_cost.py',str(port),'50'],input=headers['Authorization'][7:]+'\n',text=True,check=True)
+    if stage == "tokens":
+        subprocess.run(
+            [sys.executable, "tests/turn_cost.py", str(port), "50"],
+            input=headers["Authorization"][7:] + "\n",
+            text=True,
+            check=True,
+        )
         return
-    if stage in ('failure','churn','soak','turns','multi','waits'):
+    if stage in ("failure", "churn", "soak", "turns", "multi", "waits"):
         import statistics
+
+        def counters():
+            with opener.open(
+                u.Request(root + "/metrics", headers=headers), timeout=3
+            ) as r:
+                return {
+                    k.removeprefix("browsercloud_lite_"): int(v)
+                    for line in r.read().decode().splitlines()
+                    if line.startswith("browsercloud_lite_")
+                    for k, v in [line.split()]
+                }
+
         def usage():
-            rows=subprocess.check_output(['ps','-axo','pid=,ppid=,rss=,%cpu='],text=True)
-            tree={int(a):(int(b),int(c),float(d)) for a,b,c,d in (r.split() for r in rows.splitlines())}
-            ids={p.pid}
-            while more:={k for k,v in tree.items() if v[0] in ids}-ids:
+            rows = subprocess.check_output(
+                ["ps", "-axo", "pid=,ppid=,rss=,%cpu="], text=True
+            )
+            tree = {
+                int(a): (int(b), int(c), float(d))
+                for a, b, c, d in (r.split() for r in rows.splitlines())
+            }
+            ids = {p.pid}
+            while more := {k for k, v in tree.items() if v[0] in ids} - ids:
                 ids.update(more)
             ids.remove(p.pid)
-            return [tree[p.pid][1],tree[p.pid][2],len(ids),sum(tree[i][1] for i in ids),sum(tree[i][2] for i in ids)]
-        if stage=='failure':
-            for i in range(int(os.getenv('COUNT',100))):
-                call(api,dict(start_url=origin+'/drop',allowed_private_hosts=['127.0.0.1']),422)
-                assert call(api)['count']==0
-            results['failures']=i+1
-            results['after']=usage()
-            assert results['after'][2]==0
-            req=dict(idempotency_key='create1',start_url=origin,allowed_private_hosts=['127.0.0.1'])
-            r=call(api,req,201)
-            assert call(api,req,201)==r
-            call(api,dict(req,name='different'),409)
-            observe(api+'/'+r['session']['sessionId'])
+            pss = None
+            if sys.platform == "linux":
+                try:
+                    pss = sum(
+                        int(line.split()[1])
+                        for i in ids
+                        for line in pathlib.Path(f"/proc/{i}/smaps_rollup")
+                        .read_text()
+                        .splitlines()
+                        if line.startswith("Pss:")
+                    )
+                except OSError:
+                    pass
+            cache = pathlib.Path(data) / "cache"
+            sizes = []
+            for directory in cache.glob("ses_*"):
+                try:
+                    sizes.append(
+                        sum(
+                            f.stat().st_size
+                            for f in directory.rglob("*")
+                            if f.is_file() and not f.is_symlink()
+                        )
+                    )
+                except FileNotFoundError:
+                    pass
+            results.setdefault("storage", []).append(
+                dict(
+                    pss_kib=pss,
+                    caches_bytes=sorted(sizes),
+                    tasks=counters().get("async_tasks"),
+                )
+            )
+            return [
+                tree[p.pid][1],
+                tree[p.pid][2],
+                len(ids),
+                sum(tree[i][1] for i in ids),
+                sum(tree[i][2] for i in ids),
+            ]
+
+        if stage == "failure":
+            for i in range(int(os.getenv("COUNT", 100))):
+                call(
+                    api,
+                    dict(
+                        start_url=origin + "/drop", allowed_private_hosts=["127.0.0.1"]
+                    ),
+                    422,
+                )
+                assert call(api)["count"] == 0
+            results["failures"] = i + 1
+            results["after"] = usage()
+            assert results["after"][2] == 0
+            req = dict(
+                idempotency_key="create1",
+                start_url=origin,
+                allowed_private_hosts=["127.0.0.1"],
+            )
+            r = call(api, req, 201)
+            assert call(api, req, 201) == r
+            call(api, dict(req, name="different"), 409)
+            observe(api + "/" + r["session"]["sessionId"])
             return
-        if stage=='churn':
-            for i in range(int(os.getenv('COUNT',500))):
-                s=create()
-                call(s+'/close',{'hibernate':False})
-                if (i+1)%50==0:results[i+1]=usage()
-            assert call(api)['count']==0 and usage()[2]==0
-            results['create_ms']=statistics.median(results['create_ms'])
+        if stage == "churn":
+            for i in range(int(os.getenv("COUNT", 500))):
+                s = create()
+                call(s + "/close", {"hibernate": False})
+                if (i + 1) % 50 == 0:
+                    results[i + 1] = usage()
+            assert call(api)["count"] == 0 and usage()[2] == 0
+            results["create_ms"] = statistics.median(results["create_ms"])
             return
-        s=create()
+        s = create()
         observe(s)
-        results['initial']=usage()
-        if stage=='multi':
-            for i in range(2,9):
+        results["initial"] = usage()
+        if stage == "multi":
+            for i in range(2, 9):
                 observe(create())
-                if i in (2,4,8):results[i]=usage()
-        elif stage=='turns':
-            ms=[]
+                if i in (2, 4, 8):
+                    results[i] = usage()
+        elif stage == "turns":
+            ms = []
+            before = counters()
+            begin = time.monotonic()
             for _ in range(100):
-                t=time.monotonic()
-                call(s+'/turn',{})
-                ms.append(1000*(time.monotonic()-t))
-            results['ms']=[round(sorted(ms)[i],2) for i in (49,94,98)]
-        elif stage=='soak':
+                t = time.monotonic()
+                call(s + "/turn", {})
+                ms.append(1000 * (time.monotonic() - t))
+            elapsed = time.monotonic() - begin
+            diff = {
+                k: v - before[k]
+                for k, v in counters().items()
+                if k.endswith("_total") and k in before
+            }
+            results["counter_deltas"] = diff
+            results["elapsed"] = round(elapsed, 3)
+            results["ms"] = [round(sorted(ms)[i], 2) for i in (49, 94, 98)]
+        elif stage == "soak":
             for i in range(31):
                 time.sleep(60)
-                results[i]=usage()
-                assert call('/healthz')['status']=='UP'
+                results[i] = usage()
+                print(json.dumps(dict(minute=i + 1, resources=results[i])), flush=True)
+                assert call("/healthz")["status"] == "UP"
             observe(s)
         else:
-            for seconds in (30,60,300):
-                t=time.monotonic()
-                call(s+'/wait',dict(mode='app_condition',title_contains='never-here',timeout_ms=seconds*1000))
-                results[seconds]=round(time.monotonic()-t,2)
-        results['after']=usage()
+            for seconds in (30, 60, 300):
+                t = time.monotonic()
+                reply = call(
+                    s + "/wait",
+                    dict(
+                        mode="app_condition",
+                        title_contains="never-here",
+                        timeout_ms=seconds * 1000,
+                    ),
+                )
+                assert (
+                    reply["reason"] == "WAIT_TIMEOUT"
+                    and call("/healthz")["runningSessions"] == 1
+                )
+                results[seconds] = round(time.monotonic() - t, 2)
+        results["after"] = usage()
         return
     global page
     if stage == "region":
-        page=b'<section id="box"><button>test</button></section><input aria-label=editor>'
-        s=create()
-        before=observe(s)
-        reg=call(s+'/observe',dict(mode='region',query='#box',since_cursor=before['stateCursor']))
-        assert reg['mode']=='region',reg['mode']
-        assert call(s+'/observe',dict(mode='region',query='#box',since_cursor='expired'))['mode']=='tree'
-        page=b'<input aria-label=editor>'+b''.join(f'<button onclick="document.title=this.textContent">choice{i}</button>'.encode() for i in range(500))
-        call(s+'/navigate',dict(url=origin+'/dense'))
-        r=call(s+'/observe',dict(mode='deep_find',query='choice499',include_hidden=True))
-        assert len(r['targets'])==1
-        call(s+'/act',dict(action='click',target=r['targets'][0]['action_target']))
-        assert observe(s)['summary']['title']=='choice499'
+        page = b'<section id="box"><button>test</button></section><input aria-label=editor>'
+        s = create()
+        before = observe(s)
+        reg = call(
+            s + "/observe",
+            dict(mode="region", query="#box", since_cursor=before["stateCursor"]),
+        )
+        assert reg["mode"] == "region", reg["mode"]
+        assert (
+            call(
+                s + "/observe",
+                dict(mode="region", query="#box", since_cursor="expired"),
+            )["mode"]
+            == "tree"
+        )
+        page = b"<input aria-label=editor>" + b"".join(
+            f'<button onclick="document.title=this.textContent">choice{i}</button>'.encode()
+            for i in range(500)
+        )
+        call(s + "/navigate", dict(url=origin + "/dense"))
+        r = call(
+            s + "/observe",
+            dict(mode="deep_find", query="choice499", include_hidden=True),
+        )
+        assert len(r["targets"]) == 1
+        call(s + "/act", dict(action="click", target=r["targets"][0]["action_target"]))
+        assert observe(s)["summary"]["title"] == "choice499"
         return
     if stage == "dense":
         import statistics
-        for n in [50,200,500,1000,3000]:
-            page=b'<input aria-label=editor>'+b''.join(f'<button>test{i}</button>'.encode() for i in range(n-1))
-            s=create()
+
+        for n in [50, 200, 500, 1000, 3000]:
+            page = b"<input aria-label=editor>" + b"".join(
+                f"<button>test{i}</button>".encode() for i in range(n - 1)
+            )
+            s = create()
             observe(s)
-            values=[]
+            values = []
             for _ in range(9):
-                t=time.monotonic()
-                r=observe(s)
-                values.append(1000*(time.monotonic()-t))
-                assert len(r['summary']['targets'])==min(n,200)
-            results[n]=round(statistics.median(values),2)
-            call(s+'/close',{'hibernate':False})
+                t = time.monotonic()
+                r = observe(s)
+                values.append(1000 * (time.monotonic() - t))
+                assert len(r["summary"]["targets"]) == min(n, 200)
+            results[n] = round(statistics.median(values), 2)
+            call(s + "/close", {"hibernate": False})
         return
     if stage == "warm":
         for _ in range(100):
@@ -655,15 +769,19 @@ with tempfile.TemporaryDirectory() as data:
         ),
         LITE_BIND_ADDR=addr,
         LITE_PORT=str(port),
-        LITE_MAX_SESSIONS="8" if stage=="multi" else "2",
+        LITE_MAX_SESSIONS="8" if stage == "multi" else "2",
         LITE_WARM_POOL_SIZE="0",
         LITE_IDLE_TIMEOUT_SECONDS="30",
     )
     start = time.monotonic()
     env["LITE_UPLOAD_ROOT"] = data + "/inbox"
-    if pathlib.Path(env["CHROMIUM_PATH"]).name in ("chrome-headless-shell","headless_shell","chromium-headless-shell"):
-        env["LITE_SHELL_RESTORE_ORIGINS"]=origin
-        results["shell_restore"]="allowlisted GET"
+    if pathlib.Path(env["CHROMIUM_PATH"]).name in (
+        "chrome-headless-shell",
+        "headless_shell",
+        "chromium-headless-shell",
+    ):
+        env["LITE_SHELL_RESTORE_ORIGINS"] = origin
+        results["shell_restore"] = "allowlisted GET"
     if stage == "warm":
         env["LITE_WARM_POOL_SIZE"] = "1"
     if stage == "profile":

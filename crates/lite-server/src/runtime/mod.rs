@@ -288,6 +288,7 @@ struct WarmInstance {
 }
 
 struct LiveSessionState {
+    metrics: Arc<LiteMetrics>,
     screens: Vec<screen::Feed>,
     files: Arc<files::Transfers>,
     control: Arc<Mutex<()>>,
@@ -1095,6 +1096,9 @@ impl LiteRuntime {
             // Clean Warm Pool handoff: only for brand-new empty profiles with no custom proxy, and
             // each warm instance is consumed once and never returned to the pool.
             let claimed_warm = if profile_is_fresh && record.proxy_url.is_none() {
+                self.metrics
+                    .warm_eligible
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 *self.warm_demand.lock().unwrap() = Instant::now();
                 let mut valid = None;
                 loop {
@@ -1119,6 +1123,9 @@ impl LiteRuntime {
 
             let (runtime_key, cdp_endpoint, warm_handoff, egress_guard) =
                 if let Some(warm) = claimed_warm {
+                    self.metrics
+                        .warm_hits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     pending_warm = Some((
                         warm.warm_id.clone(),
                         warm.profile_dir.clone(),
@@ -1248,6 +1255,7 @@ impl LiteRuntime {
                 live.insert(
                     record.session_id.clone(),
                     LiveSessionState {
+                        metrics: self.metrics.clone(),
                         screens: Vec::new(),
                         files,
                         control: Default::default(),
@@ -1344,7 +1352,16 @@ impl LiteRuntime {
         // Only repeat the read, never the action that triggered navigation.
         let mut retries = 3;
         let (state, ws) = loop {
-            match self.collector.collect_shared_for_input(session_id).await {
+            let started = Instant::now();
+            let result = self.collector.collect_shared_for_input(session_id).await;
+            self.metrics
+                .full_collect
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.metrics.collect_us.fetch_add(
+                started.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            match result {
                 Err(e)
                     if retries > 0
                         && state_collector::snapshot_failure_reason(&e) == "DOCUMENT_CHANGED" =>

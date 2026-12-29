@@ -554,6 +554,7 @@ impl CdpDesktopInput {
         method: &str,
         params: &serde_json::Value,
     ) -> anyhow::Result<()> {
+        COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = active.next_id;
         active.next_id = id.checked_add(1).unwrap_or(1);
         active
@@ -922,6 +923,10 @@ pub async fn run_release_watchdog<I: DesktopInput>(
     Ok(())
 }
 
+static COUNT_CDP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn input_requests() -> u64 {
+    COUNT_CDP.load(std::sync::atomic::Ordering::Relaxed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

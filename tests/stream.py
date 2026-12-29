@@ -10,6 +10,7 @@ import statistics
 import tempfile
 import threading
 import time
+import urllib.request
 
 import fleet
 from PIL import Image
@@ -70,6 +71,18 @@ async def test(c):
             close_timeout=0.25,
         )
 
+    def counters():
+        req = urllib.request.Request(
+            f"https://127.0.0.1:{c.ports['B']}/metrics", headers=c.headers("B")
+        )
+        with c.clients["B"].open(req, timeout=4) as r:
+            return {
+                k.removeprefix("browsercloud_lite_"): int(v)
+                for line in r.read().decode().splitlines()
+                if line.startswith("browsercloud_lite_frame")
+                for k, v in [line.split()]
+            }
+
     async def measure(ws):
         async def receive():
             while True:
@@ -79,23 +92,30 @@ async def test(c):
 
         for _ in range(4):
             await receive()
+        before = counters() if os.getenv("FPS_MATRIX") else {}
         start = time.monotonic()
         sizes = []
         while time.monotonic() - start < 1.5:
             data = await receive()
             sizes.append(len(data))
+        elapsed = time.monotonic() - start
         return {
-            "fps": round(len(sizes) / (time.monotonic() - start), 1),
+            "rates": {
+                k: round((v - before[k]) / elapsed, 2) for k, v in counters().items()
+            }
+            if before
+            else {},
+            "fps": round(len(sizes) / elapsed, 1),
             "bytes": statistics.median(sizes),
-            "jpeg_Bps":round(sum(sizes)/(time.monotonic()-start)),
+            "jpeg_Bps": round(sum(sizes) / elapsed),
             "size": Image.open(io.BytesIO(data)).size,
         }
 
     if os.getenv("FPS_MATRIX"):
-        for fps in (5,15,30,60):
+        for fps in (5, 15, 30, 60):
             async with stream("", fps=fps) as ws:
-                print(json.dumps(dict(requested=fps, **await measure(ws))),flush=True)
-            await asyncio.sleep(.25)
+                print(json.dumps(dict(requested=fps, **await measure(ws))), flush=True)
+            await asyncio.sleep(0.25)
         return
     if os.getenv("LIMIT_LINK"):
         async with await asyncio.start_server(relay, "127.0.0.1", 0) as proxy:

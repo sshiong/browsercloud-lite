@@ -141,6 +141,9 @@ impl LiteRuntime {
                         && s.targets.len() <= 40
                         && matches!(s.quality, state_collector::StateQuality::Complete)
                 }) {
+                    self.metrics
+                        .region_collect
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if let Ok(partial) =
                         Box::pin(self.collector.resync_region(session_id, root, &base)).await
                     {
