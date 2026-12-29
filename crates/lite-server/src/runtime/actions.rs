@@ -774,10 +774,14 @@ impl LiteRuntime {
         step: &ActionStepParams,
         cached: Option<(Arc<CurrentState>, String)>,
     ) -> Result<(Arc<CurrentState>, Option<String>)> {
-        let (current, ws) = match cached {
-            Some(pair) => pair,
-            None => self.refresh_bound(session_id).await?,
-        };
+        // A batch snapshot is a read result, never an input authorization.
+        let (current, ws) = self.refresh_bound(session_id).await?;
+        if let Some((previous, old_ws)) = cached {
+            ensure!(
+                old_ws == ws && previous.active_tab_id == current.active_tab_id,
+                "STALE_TARGET"
+            );
+        }
         let resolved;
         let step = if let Some(locator) = &step.locator {
             ensure!(step.target.is_none(), "LOCATOR_AND_TARGET_CONFLICT");
@@ -979,6 +983,24 @@ impl LiteRuntime {
                             if need_move {
                                 glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
                                     .await?;
+                                // Hover can replace or move the control during the glide.
+                                let (fresh, page) = self.refresh_bound(session_id).await?;
+                                ensure!(page == ws, "STALE_TARGET");
+                                let hit = self
+                                    .collector
+                                    .resolve_target(
+                                        session_id,
+                                        &target.element_id,
+                                        fresh.target_revision,
+                                    )
+                                    .await?;
+                                ensure!(
+                                    hit.bounds == target.bounds
+                                        && hit.enabled
+                                        && hit.visible
+                                        && !hit.occluded,
+                                    "STALE_TARGET"
+                                );
                             }
                             input.mouse_click(0, 1, next()).await?;
                         }

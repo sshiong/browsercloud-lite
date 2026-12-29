@@ -619,8 +619,20 @@ impl LiteRuntime {
                 (sys.used_memory() as f64 / total as f64) * 100.0
             }
         };
-        let storage_healthy = self.config.data_dir.is_dir();
-        let io_psi = read_host_io_psi_some10();
+        let path = self.config.data_dir.clone();
+        let (mem_percent, storage_healthy, io_psi) = tokio::task::spawn_blocking(move || {
+            (
+                crate::backpressure::effective_memory(
+                    mem_percent,
+                    std::path::Path::new("/sys/fs/cgroup"),
+                ),
+                crate::backpressure::storage_available(&path),
+                read_host_io_psi_some10(),
+            )
+        })
+        .await
+        .unwrap_or((100., false, 100.));
+
         let mut bp = self.backpressure.lock().await;
         bp.observe(
             PressureSample {
@@ -977,7 +989,17 @@ impl LiteRuntime {
     /// waits/actions/CDP proxy), prunes idle locks & old audit rows, and refreshes host
     /// backpressure.
     pub async fn maintenance_tick(&self) {
-        let _ = self.sample_pressure().await;
+        let pressured = !self.sample_pressure().await.accepts_new_sessions;
+        if pressured {
+            let retired = std::mem::take(&mut *self.warm_pool.lock().await);
+            for old in retired {
+                if self.supervisor.stop(&old.warm_id).await.is_ok() {
+                    let _ = tokio::fs::remove_dir_all(old.profile_dir).await;
+                    let _ = tokio::fs::remove_dir_all(old.cache_dir).await;
+                }
+            }
+        }
+        let idle_limit = |seconds: u64| (if pressured { seconds.min(120) } else { seconds }) as i64;
         let watchdog_timeout = input_watchdog_idle_timeout();
         let live_entries: Vec<(String, String, Arc<CdpDesktopInput>)> = {
             let live = self.live.lock().await;
@@ -1034,7 +1056,7 @@ impl LiteRuntime {
                 let idle = now
                     .signed_duration_since(last.with_timezone(&Utc))
                     .num_seconds();
-                if idle < session.idle_timeout_seconds as i64 {
+                if idle < idle_limit(session.idle_timeout_seconds) {
                     continue;
                 }
                 // Acquire locks non-blockingly in canonical order (profile -> session); if busy,
@@ -1062,7 +1084,7 @@ impl LiteRuntime {
                     let fresh_idle = Utc::now()
                         .signed_duration_since(fresh_last.with_timezone(&Utc))
                         .num_seconds();
-                    if fresh_idle >= fresh.idle_timeout_seconds as i64 {
+                    if fresh_idle >= idle_limit(fresh.idle_timeout_seconds) {
                         tracing::info!(
                             session_id = fresh.session_id,
                             idle_seconds = fresh_idle,
@@ -1208,6 +1230,10 @@ impl LiteRuntime {
             let _ = self.stop_live_session(&record.session_id).await;
         }
 
+        ensure!(
+            self.backpressure_snapshot().await.accepts_new_sessions,
+            "NODE_BACKPRESSURE_REJECTED"
+        );
         // Atomically verify per-token running quota, single-writer profile lock, and node capacity
         // excluding this session itself, then reserve the slot via DB transition to RESTORING.
         {

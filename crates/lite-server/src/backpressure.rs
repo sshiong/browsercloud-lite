@@ -181,7 +181,6 @@ impl GradedBackpressure {
                 self.state,
                 BackpressureState::Normal
                     | BackpressureState::Degraded
-                    | BackpressureState::QueueOnly
                     | BackpressureState::Recovering
             ),
             reason: self.last_reason.clone(),
@@ -237,6 +236,56 @@ fn percentile95(window: &VecDeque<f64>) -> f64 {
 
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+pub fn effective_memory(host: f64, root: &std::path::Path) -> f64 {
+    let read = |name: &str| {
+        std::fs::read_to_string(root.join(name))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    match (read("memory.current"), read("memory.max")) {
+        (Some(used), Some(limit)) if limit > 0 => host.max(used as f64 * 100. / limit as f64),
+        _ => host,
+    }
+}
+
+pub fn storage_available(path: &std::path::Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let Ok(stat) = rustix::fs::statvfs(path) else {
+            return false;
+        };
+        if stat.f_bavail.saturating_mul(stat.f_frsize) < 128 * 1024 * 1024 {
+            return false;
+        }
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path.join("lite.sqlite3"))
+        .is_ok()
+}
+
+#[test]
+fn queue_only_blocks_admission() {
+    let mut b = GradedBackpressure::new(5, Duration::from_secs(5));
+    for _ in 0..6 {
+        b.observe(
+            PressureSample {
+                io_psi_some10: 46.,
+                memory_used_percent: 50.,
+                storage_healthy: true,
+            },
+            Instant::now(),
+        );
+    }
+    assert_eq!(b.snapshot().state, BackpressureState::QueueOnly);
+    assert!(!b.snapshot().accepts_new_sessions);
 }
 
 #[cfg(test)]

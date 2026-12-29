@@ -3221,10 +3221,13 @@ impl CdpStateCollector {
             .await
             .map_err(|_| anyhow::anyhow!("CDP scroll-into-view connection timed out"))??;
         let requested_path = serde_json::to_string(path)?;
-        let expression = concat!(r#"
+        let expression = concat!(
+            r#"
           (() => {
             const expected = __EXPECTED_PATH__;
-            "#, include_str!("dom_path.js"), r#"
+            "#,
+            include_str!("dom_path.js"),
+            r#"
             let found = null;
             const walk = (walkRoot, prefix = '') => {
               const elements = walkRoot.querySelectorAll('*');
@@ -3246,7 +3249,8 @@ impl CdpStateCollector {
             found.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
             return true;
           })()
-        "#)
+        "#
+        )
         .replace("__EXPECTED_PATH__", &requested_path);
         socket
             .send(Message::Text(
@@ -3570,10 +3574,13 @@ impl CdpStateCollector {
             .await
             .map_err(|_| anyhow::anyhow!("CDP file upload connection timed out"))??;
         let requested_path = serde_json::to_string(&path)?;
-        let expression = concat!(r#"
+        let expression = concat!(
+            r#"
           (() => {
             const expected = __EXPECTED_PATH__;
-            "#, include_str!("dom_path.js"), r#"
+            "#,
+            include_str!("dom_path.js"),
+            r#"
             let found = null;
             const walk = (walkRoot, prefix = '') => {
               const elements = walkRoot.querySelectorAll('*');
@@ -3593,7 +3600,8 @@ impl CdpStateCollector {
             walk(document);
             return found;
           })()
-        "#)
+        "#
+        )
         .replace("__EXPECTED_PATH__", &requested_path);
         socket
             .send(Message::Text(
