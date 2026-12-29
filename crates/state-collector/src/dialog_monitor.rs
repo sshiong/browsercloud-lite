@@ -20,10 +20,21 @@ pub struct NativeDialog {
     pub has_browser_handler: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct NativeDialogObservation {
+    pub changes: tokio::sync::watch::Sender<()>,
     pub dialogs: HashMap<String, NativeDialog>,
     pub fresh_tab_ids: HashSet<String>,
+}
+
+impl Default for NativeDialogObservation {
+    fn default() -> Self {
+        Self {
+            changes: tokio::sync::watch::channel(()).0,
+            dialogs: Default::default(),
+            fresh_tab_ids: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +168,18 @@ async fn observe(
             .get("sessionId")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
+        if matches!(
+            method,
+            "Target.targetInfoChanged"
+                | "Page.frameNavigated"
+                | "Page.navigatedWithinDocument"
+                | "Page.loadEventFired"
+        ) {
+            tab_cache.lock().await.remove(session_id);
+            if let Some(obs) = observations.read().await.get(session_id) {
+                obs.changes.send_replace(());
+            }
+        }
         match method {
             "Target.attachedToTarget"
                 if event

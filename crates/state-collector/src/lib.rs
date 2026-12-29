@@ -765,6 +765,15 @@ impl CdpStateCollector {
         Ok(())
     }
 
+    /// Notifications are only hints. Always recheck the predicate against a live read.
+    pub async fn page_changes(&self, id: &str) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.native_dialog_observations
+            .read()
+            .await
+            .get(id)
+            .map(|o| o.changes.subscribe())
+    }
+
     pub async fn unregister_runtime(&self, session_id: &str) {
         self.endpoints.write().await.remove(session_id);
         self.invalidate_tab_cache(session_id).await;

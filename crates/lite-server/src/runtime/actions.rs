@@ -582,6 +582,7 @@ impl LiteRuntime {
         );
         let deadline = Instant::now() + budget;
         let mut last_activity_touch = Instant::now();
+        let mut events = self.collector.page_changes(session_id).await;
         let can_page_hint = params.mode == "app_condition"
             && params.text.is_none()
             && (params.title_contains.is_some() || params.url_contains.is_some());
@@ -695,11 +696,15 @@ impl LiteRuntime {
                     if rem <= Duration::from_millis(15) {
                         break;
                     }
-                    tokio::time::sleep(
+                    wait_or_change(
+                        &mut events,
                         poll_delay(budget.saturating_sub(rem)).min(rem - Duration::from_millis(10)),
                     )
                     .await;
-                    let Some((title, url)) = self.collector.page_hint(session_id).await else {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let Ok(Some((title, url))) =
+                        timeout(remaining, self.collector.page_hint(session_id)).await
+                    else {
                         break;
                     };
                     let title_hit = params
@@ -721,7 +726,11 @@ impl LiteRuntime {
                 continue;
             }
             let delay = Duration::from_millis(delay_ms).min(left - Duration::from_millis(10));
-            tokio::time::sleep(delay).await;
+            if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
+                wait_or_change(&mut events, delay).await;
+            } else {
+                tokio::time::sleep(delay).await;
+            }
             // Rapidly changing UI settles in a few frames. Slow down idle polling.
             if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
                 delay_ms = poll_delay(budget.saturating_sub(left)).as_millis() as u64;
@@ -1336,6 +1345,28 @@ async fn glide(
             last = p;
         }
     }
+}
+
+async fn wait_or_change(events: &mut Option<tokio::sync::watch::Receiver<()>>, delay: Duration) {
+    let start = Instant::now();
+    if let Some(rx) = events {
+        match timeout(delay, rx.changed()).await {
+            Err(_) => return,
+            Ok(Ok(())) => {
+                // Coalesce event bursts so a rapidly changing title cannot busy-loop.
+                tokio::time::sleep(
+                    delay
+                        .min(Duration::from_millis(5))
+                        .saturating_sub(start.elapsed()),
+                )
+                .await;
+                rx.borrow_and_update();
+                return;
+            }
+            Ok(Err(_)) => *events = None,
+        }
+    }
+    tokio::time::sleep(delay.saturating_sub(start.elapsed())).await;
 }
 
 fn poll_delay(elapsed: Duration) -> Duration {
