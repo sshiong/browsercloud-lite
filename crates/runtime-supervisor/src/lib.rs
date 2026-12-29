@@ -170,6 +170,7 @@ pub trait RuntimeSupervisor: Send + Sync {
 }
 
 struct RunningRuntime {
+    last_probe: Option<std::time::Instant>,
     handle: RuntimeHandle,
     child: Child,
     desktop: Option<DesktopProcesses>,
@@ -1475,6 +1476,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         self.runtimes.lock().await.insert(
             spec.session_id.clone(),
             RunningRuntime {
+                last_probe: None,
                 handle: handle.clone(),
                 child,
                 desktop,
@@ -1631,6 +1633,13 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                     } else {
                         None
                     };
+                    if desktop_degraded.is_none()
+                        && runtime
+                            .last_probe
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+                    {
+                        return Ok(RuntimeHealth::Healthy);
+                    }
                     (runtime.handle.cdp_endpoint.clone(), desktop_degraded)
                 }
                 Some(status) => {
@@ -1659,6 +1668,15 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         if let Some(reason) = desktop_degraded {
             Ok(RuntimeHealth::Degraded(reason))
         } else if Self::cdp_is_ready(&cdp_endpoint).await {
+            if let Some(r) = self
+                .runtimes
+                .lock()
+                .await
+                .get_mut(session_id)
+                .filter(|r| r.handle.cdp_endpoint == cdp_endpoint)
+            {
+                r.last_probe = Some(std::time::Instant::now());
+            }
             Ok(RuntimeHealth::Healthy)
         } else {
             Ok(RuntimeHealth::Degraded(
