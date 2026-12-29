@@ -58,6 +58,9 @@ fn cdp_http_client() -> Result<&'static reqwest::Client> {
         .no_proxy()
         .connect_timeout(Duration::from_secs(1))
         .timeout(Duration::from_secs(3))
+        // Each Chromium generation gets a new loopback port. Bound idle
+        // HTTP channels retained for dead endpoints without losing hot reuse.
+        .pool_idle_timeout(std::time::Duration::from_secs(3))
         .pool_max_idle_per_host(4)
         .build()?;
     let _ = CLIENT.set(built);

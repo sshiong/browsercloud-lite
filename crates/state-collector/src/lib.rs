@@ -1733,6 +1733,9 @@ impl CdpStateCollector {
         let built = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(1))
             .timeout(Duration::from_secs(2))
+            // Each Chromium generation gets a new loopback port. Bound idle
+            // HTTP channels retained for dead endpoints without losing hot reuse.
+            .pool_idle_timeout(std::time::Duration::from_secs(3))
             .pool_max_idle_per_host(8)
             .no_proxy()
             .build()?;
