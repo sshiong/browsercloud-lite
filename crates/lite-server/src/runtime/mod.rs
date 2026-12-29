@@ -1458,6 +1458,40 @@ impl LiteRuntime {
             );
             let input = Arc::new(input_res?);
             let files = Arc::new(files_res?);
+            // Standalone headless shell has no native tab restore. Only reopen
+            // operator-approved GET paths, never replay forms, actions or imports.
+            if !importing
+                && !profile_is_fresh
+                && record.state != "CREATING"
+                && matches!(
+                    self.config
+                        .chromium_path
+                        .file_name()
+                        .and_then(|s| s.to_str()),
+                    Some("chrome-headless-shell" | "headless_shell" | "chromium-headless-shell")
+                )
+            {
+                if let (Some(url), Ok(origins)) = (
+                    &record.current_url,
+                    std::env::var("LITE_SHELL_RESTORE_ORIGINS"),
+                ) {
+                    if let Ok(parsed) = reqwest::Url::parse(url) {
+                        let origin = parsed.origin().ascii_serialization();
+                        if parsed.query().is_none()
+                            && parsed.fragment().is_none()
+                            && origins.split(',').any(|s| s.trim() == origin)
+                            && validate_navigation_url_with_policy(
+                                url,
+                                self.config.allow_private_network,
+                                &permanent_private_hosts,
+                            )
+                            .is_ok()
+                        {
+                            self.collector.navigate(&record.session_id, url).await?;
+                        }
+                    }
+                }
+            }
 
             {
                 let mut live = self.live.lock().await;
@@ -1491,6 +1525,11 @@ impl LiteRuntime {
                 let _ = self.supervisor.stop(&key).await;
                 let _ = tokio::fs::remove_dir_all(dir).await;
                 let _ = tokio::fs::remove_dir_all(cache).await;
+            }
+            if !importing && record.state != "CREATING" {
+                let _ = self
+                    .store
+                    .update_session_state(&record.session_id, "HIBERNATED", None);
             }
             return Err(err);
         }

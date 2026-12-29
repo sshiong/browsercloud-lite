@@ -151,6 +151,9 @@ def test():
         except OSError:
             time.sleep(0.05)
     assert results["health"] == "UP"
+    if stage=='tokens':
+        subprocess.run([sys.executable,'tests/turn_cost.py',str(port),'50'],input=headers['Authorization'][7:]+'\n',text=True,check=True)
+        return
     if stage in ('failure','churn','soak','turns','multi','waits'):
         import statistics
         def usage():
@@ -658,6 +661,9 @@ with tempfile.TemporaryDirectory() as data:
     )
     start = time.monotonic()
     env["LITE_UPLOAD_ROOT"] = data + "/inbox"
+    if pathlib.Path(env["CHROMIUM_PATH"]).name in ("chrome-headless-shell","headless_shell","chromium-headless-shell"):
+        env["LITE_SHELL_RESTORE_ORIGINS"]=origin
+        results["shell_restore"]="allowlisted GET"
     if stage == "warm":
         env["LITE_WARM_POOL_SIZE"] = "1"
     if stage == "profile":
