@@ -42,7 +42,7 @@ macOS arm64，非 root，Rust release，Playwright 缓存的 chrome-headless-she
 - backpressure.rs 与 runtime/maintenance.rs 拒绝 QueueOnly 新任务，唤醒校验压力，检查内存、I/O 与磁盘余量。runtime/warm.rs 分离补池锁，固定代理不预热，空闲 300 秒回收。未实现按命中率连续调节。停机后限制本进程追踪的休眠缓存，不扫描删除归属无法确认的历史目录。
 - runtime/actions.rs 输入前刷新，移动后复核，焦点重定向时拒绝输入。检查与网页变化仍存在竞态。dialog_monitor.rs 导航提示提前唤醒，条件等待退避至 1 秒，命中后完整确认。视觉稳定仍用原 PNG 比较。健康检查最多并行 4 个，成功探测复用 1 秒，始终检查进程。未统一全部 CDP 通道。
 - store.rs 和 store/audit.rs 合并活动写入，普通成功审计有界批写。突然断电可能丢失尚未刷出的非关键事件，部分 SQLite 访问仍同步。runtime/screen.rs 与 viewer.html 按观看需求调整采集，后台降频，保留每连接发送限制和复制。
-- runtime-supervisor 按代释放进程统计，回环 HTTP 池空闲寿命缩至 3 秒。500 次开关实验中仅按代统计的 2894693 末次服务 RSS 38112 KiB，另一次加入短连接池寿命后 14896 KiB。不同阶段样本不作纯单变量归因。共享 BrowserContext 尚未实现，显式拒绝以避免错误的隔离承诺。
+- runtime-supervisor 按代释放进程统计，回环 HTTP 池空闲寿命缩至 3 秒。500 次开关实验中仅按代统计的 2894693 末次服务 RSS 38112 KiB，另一次加入短连接池寿命后 14896 KiB。不同阶段样本不作纯单变量归因。本次对照版本尚未提供 BrowserContext，后续版本的实现和数据见 [共享模式回归](context.md)。
 - /metrics 提供累计计数，可按采样间隔取差。快照与输入 CDP 计数未涵盖所有连接，区域尝试不等于命中。SQLite 变化行数不代表写事务数。进程树、缓存、分位数及 token 由测试工具补测。
 
 ## 低资源起步配置与复现

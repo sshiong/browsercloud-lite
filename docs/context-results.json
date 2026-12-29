@@ -1,0 +1,1035 @@
+{
+  "baseline": "a61997e",
+  "context_suite": [
+    {
+      "stage": "focus",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        165.8
+      ],
+      "hover_ambiguous": true,
+      "passed": true,
+      "seconds": 0.32
+    },
+    {
+      "stage": "region",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        160.8
+      ],
+      "passed": true,
+      "seconds": 0.55
+    },
+    {
+      "stage": "multi",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        155.4,
+        135.0,
+        135.6,
+        162.0,
+        128.8,
+        159.2,
+        147.1,
+        142.3
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460
+          ],
+          "tasks": 14
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460
+          ],
+          "tasks": 21
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 35
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        }
+      ],
+      "initial": [
+        12448,
+        4.1,
+        4,
+        250576,
+        94.6
+      ],
+      "2": [
+        12944,
+        3.4,
+        8,
+        522480,
+        105.1
+      ],
+      "4": [
+        13664,
+        3.3,
+        16,
+        1092112,
+        191.20000000000002
+      ],
+      "8": [
+        14976,
+        3.3,
+        32,
+        2182080,
+        224.1
+      ],
+      "after": [
+        14976,
+        3.3,
+        32,
+        2196992,
+        224.1
+      ],
+      "passed": true,
+      "seconds": 1.69
+    },
+    {
+      "stage": "context",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        179.7,
+        63.0,
+        57.2,
+        57.5,
+        218.0,
+        61.0,
+        58.1,
+        59.0,
+        67.9
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 11
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 13
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 17
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 29
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 5
+        }
+      ],
+      "initial": [
+        12384,
+        4.5,
+        5,
+        345296,
+        97.0
+      ],
+      "2": [
+        12672,
+        4.5,
+        6,
+        439200,
+        101.0
+      ],
+      "4": [
+        12960,
+        4.4,
+        8,
+        625152,
+        104.0
+      ],
+      "8": [
+        13584,
+        5.4,
+        16,
+        1249296,
+        164.3
+      ],
+      "storage_isolation": true,
+      "foreign_tab_rejected": true,
+      "after": [
+        14496,
+        15.5,
+        0,
+        0,
+        0
+      ],
+      "policy_isolation": true,
+      "passed": true,
+      "seconds": 1.73
+    },
+    {
+      "stage": "context_crash",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        166.2,
+        71.7,
+        157.4,
+        66.6
+      ],
+      "survived": true,
+      "reallocated": true,
+      "passed": true,
+      "seconds": 1.34
+    },
+    {
+      "sessions": 2,
+      "tabs": [
+        2,
+        1
+      ],
+      "shared": true,
+      "isolated": true,
+      "stale_rejected": true,
+      "history": true,
+      "agent_push": true,
+      "open_ms": 51.9,
+      "switch_frame_ms": [
+        13.6,
+        8.5,
+        8.0,
+        8.4,
+        7.7,
+        7.8,
+        8.3,
+        7.8
+      ]
+    },
+    {
+      "idle_rss_kib": 9888,
+      "rust_sdk": {
+        "model_bytes_median": 94,
+        "p50_ms": 75.0765,
+        "p95_ms": 75.91,
+        "samples": 20
+      },
+      "brief": true,
+      "checks": {
+        "ambiguous": true,
+        "timeout_fresh": true,
+        "masked": true,
+        "cursor_reset": true,
+        "mcp": true
+      }
+    }
+  ],
+  "context_idle": {
+    "stage": "context_idle",
+    "build": "release",
+    "headed": false,
+    "shell_restore": "allowlisted GET",
+    "health": "UP",
+    "create_ms": [
+      172.9,
+      64.4
+    ],
+    "idle_expired_s": 39.86,
+    "closed_after_restart": true,
+    "passed": true,
+    "seconds": 40.25
+  },
+  "repeat_memory": [
+    {
+      "stage": "multi",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        135.2,
+        136.4,
+        133.8,
+        136.8,
+        168.3,
+        132.7,
+        139.3,
+        135.8
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460
+          ],
+          "tasks": 14
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460
+          ],
+          "tasks": 21
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 35
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        }
+      ],
+      "initial": [
+        12416,
+        3.6,
+        4,
+        249440,
+        7.8
+      ],
+      "2": [
+        12768,
+        3.8,
+        8,
+        524256,
+        123.1
+      ],
+      "4": [
+        13536,
+        4.0,
+        16,
+        1072192,
+        162.3
+      ],
+      "8": [
+        14896,
+        4.2,
+        32,
+        2173872,
+        224.6
+      ],
+      "after": [
+        14896,
+        4.0,
+        32,
+        2199680,
+        236.7
+      ],
+      "passed": true,
+      "seconds": 1.55
+    },
+    {
+      "stage": "context",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        140.5,
+        53.7,
+        53.9,
+        53.4,
+        142.9,
+        65.6,
+        57.5,
+        57.3,
+        68.3
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 11
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 13
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 17
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 29
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 5
+        }
+      ],
+      "initial": [
+        12240,
+        2.6,
+        5,
+        327424,
+        29.099999999999998
+      ],
+      "2": [
+        12544,
+        4.3,
+        6,
+        439616,
+        104.5
+      ],
+      "4": [
+        12992,
+        4.0,
+        8,
+        626112,
+        104.7
+      ],
+      "8": [
+        13632,
+        5.9,
+        16,
+        1252544,
+        167.5
+      ],
+      "storage_isolation": true,
+      "foreign_tab_rejected": true,
+      "after": [
+        14576,
+        13.1,
+        0,
+        0,
+        0
+      ],
+      "policy_isolation": true,
+      "passed": true,
+      "seconds": 1.47
+    }
+  ],
+  "turn": {
+    "retest-b69": {
+      "health_ms": [
+        0.15,
+        0.19
+      ],
+      "n": 50,
+      "create_ms": 323.11,
+      "tree_tokens": 6298,
+      "full_tokens": 901,
+      "brief_tokens": 745,
+      "filtered_tokens": 72,
+      "normal_ms": [
+        66.55,
+        104.71
+      ],
+      "normal_diff_tokens": [
+        72.5,
+        76
+      ],
+      "brief_ms": [
+        66.73,
+        103.34
+      ],
+      "brief_diff_tokens": [
+        59.0,
+        63
+      ]
+    },
+    "retest-base": {
+      "health_ms": [
+        0.14,
+        0.21
+      ],
+      "n": 50,
+      "create_ms": 126.37,
+      "tree_tokens": 6274,
+      "full_tokens": 892,
+      "brief_tokens": 736,
+      "filtered_tokens": 70,
+      "normal_ms": [
+        99.91,
+        102.99
+      ],
+      "normal_diff_tokens": [
+        72.5,
+        76
+      ],
+      "brief_ms": [
+        99.93,
+        101.88
+      ],
+      "brief_diff_tokens": [
+        58.5,
+        63
+      ]
+    },
+    "quiet-base": {
+      "health_ms": [
+        0.14,
+        0.3
+      ],
+      "n": 50,
+      "create_ms": 149.64,
+      "tree_tokens": 6289,
+      "full_tokens": 898,
+      "brief_tokens": 742,
+      "filtered_tokens": 73,
+      "normal_ms": [
+        99.93,
+        108.28
+      ],
+      "normal_diff_tokens": [
+        73.0,
+        77
+      ],
+      "brief_ms": [
+        100.84,
+        108.0
+      ],
+      "brief_diff_tokens": [
+        58.0,
+        62
+      ]
+    },
+    "quiet-release": {
+      "health_ms": [
+        0.14,
+        0.23
+      ],
+      "n": 50,
+      "create_ms": 125.16,
+      "tree_tokens": 6281,
+      "full_tokens": 894,
+      "brief_tokens": 738,
+      "filtered_tokens": 81,
+      "normal_ms": [
+        74.67,
+        75.5
+      ],
+      "normal_diff_tokens": [
+        73.0,
+        77
+      ],
+      "brief_ms": [
+        74.92,
+        76.02
+      ],
+      "brief_diff_tokens": [
+        58.0,
+        62
+      ]
+    },
+    "f-tokens": {
+      "health_ms": [
+        0.13,
+        0.24
+      ],
+      "n": 50,
+      "create_ms": 183.41,
+      "tree_tokens": 6301,
+      "full_tokens": 905,
+      "brief_tokens": 749,
+      "filtered_tokens": 73,
+      "normal_ms": [
+        75.03,
+        86.59
+      ],
+      "normal_diff_tokens": [
+        72.5,
+        76
+      ],
+      "brief_ms": [
+        74.91,
+        89.62
+      ],
+      "brief_diff_tokens": [
+        58.5,
+        61
+      ]
+    }
+  },
+  "code": "1c15382",
+  "accept": [
+    {
+      "stage": "screen",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        176.1,
+        139.9
+      ],
+      "observe": true,
+      "fps": 19.58,
+      "click_to_pixel_ms": [
+        24.53,
+        12.35,
+        19.27,
+        17.86,
+        17.57
+      ],
+      "ws_ack_ms": [
+        0.65,
+        1.14,
+        0.93,
+        1.41,
+        0.86,
+        0.84,
+        0.71,
+        0.71,
+        0.66,
+        0.56,
+        0.36
+      ],
+      "order": true,
+      "independent": true,
+      "passed": true,
+      "seconds": 4.21
+    },
+    {
+      "stage": "motion",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        145.5
+      ],
+      "observe": true,
+      "click_ms": 86.97,
+      "drag_ms": 268,
+      "moves": 14,
+      "error_px": 0,
+      "passed": true,
+      "seconds": 0.6
+    },
+    {
+      "stage": "files",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        142.9,
+        137.9
+      ],
+      "observe": true,
+      "upload": true,
+      "download": true,
+      "quota": true,
+      "isolated": true,
+      "download_quota": true,
+      "passed": true,
+      "seconds": 1.7
+    },
+    {
+      "stage": "warm",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "ready_ms": 173.9,
+      "create_ms": [
+        30.9,
+        163.2
+      ],
+      "observe": true,
+      "warm_ms": 30.9,
+      "cold_ms": 163.2,
+      "passed": true,
+      "seconds": 0.42
+    },
+    {
+      "stage": "diff",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        143.0
+      ],
+      "observe": true,
+      "diff": true,
+      "stable_id": true,
+      "expired": true,
+      "passed": true,
+      "seconds": 0.38
+    },
+    {
+      "stage": "batch",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        150.6
+      ],
+      "observe": true,
+      "step_ms": [
+        89,
+        18,
+        0,
+        4
+      ],
+      "failed_index": 1,
+      "timeout_ms": 361,
+      "passed": true,
+      "seconds": 0.75
+    },
+    {
+      "stage": "profile",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        145.4,
+        142.0
+      ],
+      "observe": true,
+      "login": true,
+      "parallel": true,
+      "tab_limit": true,
+      "recovery_ms": 135.5,
+      "crash": true,
+      "server_restart": true,
+      "passed": true,
+      "seconds": 1.68
+    },
+    {
+      "stage": "grants",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        116.5
+      ],
+      "observe": true,
+      "quota": true,
+      "once": true,
+      "permanent": true,
+      "regrant": true,
+      "passed": true,
+      "seconds": 0.69
+    },
+    {
+      "stage": "idle",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        130.6
+      ],
+      "observe": true,
+      "wait_seconds": 42.0,
+      "idle_seconds": 38.38,
+      "wake": true,
+      "passed": true,
+      "seconds": 80.84
+    },
+    {
+      "stage": "proxy",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        141.8,
+        137.5,
+        119.6
+      ],
+      "observe": true,
+      "socks5": true,
+      "https": true,
+      "bad_pin_rejected": true,
+      "passed": true,
+      "seconds": 2.03
+    },
+    {
+      "build": "release",
+      "warm_ready": true,
+      "parallel": {
+        "nodes": [
+          "B",
+          "C"
+        ],
+        "barrier": true,
+        "elapsed_ms": 254
+      },
+      "capacity_and_region": true,
+      "stdio_bridge": true,
+      "mcp_turn": true,
+      "rust_sdk_parallel": true,
+      "transport": "TLS_AES_256_GCM_SHA384",
+      "loopback_ms": {
+        "observe": {
+          "samples": 10,
+          "median": 1.9,
+          "max": 2.7
+        },
+        "act": {
+          "samples": 10,
+          "median": 8.3,
+          "max": 12.3
+        }
+      },
+      "screen": {
+        "near_takeover": true,
+        "agent_paused": true,
+        "release": true,
+        "remote_denied": true
+      },
+      "diff_batch": true,
+      "migration": {
+        "source": "B",
+        "dest": "C",
+        "source_running": 0,
+        "api_login_status": "UNVERIFIED",
+        "domains_at_risk": [
+          "127.0.0.1"
+        ],
+        "cookies_matched": 1,
+        "local_keys": 1,
+        "http_only": true,
+        "local_storage": true,
+        "checkpoint_files": 31,
+        "login": "confirmed_by_fixture",
+        "continued": true,
+        "elapsed_ms": 257
+      },
+      "receipt_recovery_at_capacity": true,
+      "fast_window_ms": 147,
+      "timeout": [
+        {
+          "node": "B",
+          "reason": "TIMEOUT"
+        }
+      ],
+      "pinned_no_replay": true,
+      "failover": {
+        "selected": "C",
+        "skipped": [
+          {
+            "node": "B",
+            "reason": "CONNECT_OR_TLS_FAILED"
+          }
+        ],
+        "agent_restart": true
+      },
+      "no_plaintext_in_config_or_service_db": true,
+      "passed": true
+    },
+    {
+      "idle_rss_kib": 9856,
+      "tree_batch": {
+        "samples": 20,
+        "initial_response_bytes": 37796,
+        "p50_ms": 79.3,
+        "p95_ms": 83.88,
+        "response_bytes_median": 37940.5,
+        "requests": 3,
+        "server_cpu_ms_per_turn": 5.5,
+        "server_rss_kib": 14064
+      },
+      "turn": {
+        "samples": 20,
+        "initial_response_bytes": 2319,
+        "p50_ms": 75.03,
+        "p95_ms": 75.68,
+        "response_bytes_median": 194.0,
+        "requests": 1,
+        "server_cpu_ms_per_turn": 3.5,
+        "server_rss_kib": 14416
+      },
+      "rust_sdk": {
+        "model_bytes_median": 94,
+        "p50_ms": 75.111,
+        "p95_ms": 75.733,
+        "samples": 20
+      },
+      "brief": true,
+      "checks": {
+        "ambiguous": true,
+        "timeout_fresh": true,
+        "masked": true,
+        "cursor_reset": true,
+        "mcp": true
+      }
+    },
+    {
+      "fps": 57.8,
+      "frame_bytes": 4375,
+      "clicks": 20,
+      "pixel_ms": {
+        "median": 16.85,
+        "maximum": 32.82
+      },
+      "ack_ms": {
+        "median": 1.0,
+        "maximum": 9.5
+      },
+      "pixel_samples": [
+        13.11,
+        29.34,
+        17.0,
+        17.04,
+        15.85,
+        15.84,
+        16.7,
+        18.06,
+        17.23,
+        16.47,
+        32.25,
+        32.82,
+        18.62,
+        17.21,
+        15.17,
+        15.73,
+        16.3,
+        16.63,
+        17.51,
+        15.89
+      ],
+      "frames_with_paused_viewer": 57,
+      "drag_guard": true,
+      "spectator_fps": 4.96,
+      "shared_and_handoff": true,
+      "handoff": [
+        "CONTROL_CHANGED",
+        "hits-34"
+      ],
+      "agent_ms": {
+        "median": 3.63,
+        "maximum": 12.92
+      },
+      "agent_samples": [
+        12.92,
+        4.52,
+        3.67,
+        3.51,
+        4.07,
+        3.59,
+        3.76,
+        3.26,
+        3.48,
+        3.56
+      ],
+      "ack_samples": [
+        9.5,
+        1.22,
+        1.1,
+        0.74,
+        1.05,
+        1.21,
+        1.01,
+        0.94,
+        1.0,
+        0.84,
+        0.97,
+        1.19,
+        0.97,
+        1.15,
+        1.31,
+        0.74,
+        0.99,
+        0.89,
+        0.88,
+        0.94
+      ]
+    },
+    {
+      "clicks": 3,
+      "concurrent": true,
+      "partial": true,
+      "conflict": true,
+      "restart": true,
+      "missing_reply": true
+    }
+  ]
+}

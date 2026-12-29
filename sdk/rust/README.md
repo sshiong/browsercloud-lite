@@ -1,5 +1,7 @@
 # BrowserCloud Agent
 
+无头临时任务可调用 `client.open_context(Open::default()).await?`，完成后调用 `session.close().await?`。此模式丢弃登录态，不支持休眠、文件交付或迁移。长期会话继续使用 `client.open(...)`。见[共享模式说明](../../docs/context.md)。
+
 面向 Agent 的异步 Rust SDK。独立 Cargo 包，无需链接浏览器节点、SQLite、输入沙箱或状态采集器。服务端仍为原有四 crate。依赖路径相对于调用方的 Cargo.toml。
 
 ```toml
