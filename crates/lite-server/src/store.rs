@@ -1,5 +1,6 @@
 //! SQLite authoritative state store for L0 Lite (zero PostgreSQL / Redis dependency).
 
+mod audit;
 use crate::security::{generate_agent_token, hash_token};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -120,7 +121,8 @@ struct Activity {
 }
 pub struct LiteStore {
     activity: Mutex<HashMap<String, Activity>>,
-    conn: Mutex<Connection>,
+    conn: std::sync::Arc<Mutex<Connection>>,
+    audit: std::sync::OnceLock<Option<audit::Writer>>,
     token_cache: RwLock<HashMap<String, AgentTokenRecord>>,
 }
 
@@ -327,7 +329,8 @@ impl LiteStore {
         )?;
         Self::backfill_legacy_profiles_and_grants(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: std::sync::Arc::new(Mutex::new(conn)),
+            audit: Default::default(),
             activity: Mutex::default(),
             token_cache: RwLock::new(HashMap::new()),
         })
@@ -1341,6 +1344,25 @@ impl LiteStore {
         detail: Option<&str>,
     ) {
         let now = Utc::now().to_rfc3339();
+        if outcome == "OK"
+            && detail.is_none()
+            && (action.starts_with("ACT:") || matches!(action, "ACT_BATCH" | "NAVIGATE"))
+        {
+            if let Some(writer) = self
+                .audit
+                .get_or_init(|| audit::Writer::start(self.conn.clone()).ok())
+            {
+                if writer.enqueue(audit::Row {
+                    agent: agent_id.to_owned(),
+                    session: session_id.map(str::to_owned),
+                    action: action.to_owned(),
+                    timestamp: now.clone(),
+                }) {
+                    return;
+                }
+            }
+            // Queue saturation or worker failure falls back to the existing durable path.
+        }
         if let Ok(conn) = self.conn.lock() {
             if let Ok(mut stmt) = conn.prepare_cached(
                 "INSERT INTO audit_events (agent_id, session_id, action, outcome, detail, created_at)
@@ -1436,6 +1458,25 @@ impl LiteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_audits_drain_on_close_even_after_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lite.sqlite3");
+        let store = LiteStore::open(&path).unwrap();
+        for _ in 0..600 {
+            store.record_audit("agent", None, "ACT_BATCH", "OK", None);
+        }
+        store.record_audit("agent", None, "ACT_BATCH", "DENIED", None);
+        drop(store);
+        let db = Connection::open(path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM audit_events", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            601
+        );
+    }
 
     #[test]
     fn eviction_preserves_reservation_until_expiry() {
