@@ -198,7 +198,7 @@ mod integration_tests {
             "process"
         );
 
-        // 5b. Opt-in context isolation mode works, invalid mode is rejected fail-closed.
+        // 5b. Never advertise process isolation as a shared BrowserContext.
         let ctx_resp = app
             .clone()
             .oneshot(
@@ -224,10 +224,11 @@ mod integration_tests {
             .await
             .unwrap();
         let ctx_json = json_body(ctx_resp).await;
-        assert_eq!(
-            ctx_json["result"]["structuredContent"]["session"]["isolationMode"],
-            "context"
-        );
+        assert_eq!(ctx_json["result"]["isError"], true);
+        assert!(ctx_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ISOLATION_MODE_UNSUPPORTED"));
 
         let bad_iso = app
             .clone()

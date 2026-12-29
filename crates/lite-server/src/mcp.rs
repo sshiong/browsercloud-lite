@@ -339,7 +339,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                     "start_url": { "type": "string" },
                     "isolation_mode": {
                         "type": "string",
-                        "enum": ["process", "context"],
+                        "enum": ["process"],
                         "default": "process"
                     },
                     "allowed_private_hosts": {

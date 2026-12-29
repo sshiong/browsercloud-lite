@@ -779,7 +779,7 @@ impl LiteRuntime {
             .filter(|s| !s.is_empty())
         {
             None | Some("process") => "process".to_owned(),
-            Some("context") => "context".to_owned(),
+            Some("context") => bail!("ISOLATION_MODE_UNSUPPORTED"),
             Some(_) => bail!("ISOLATION_MODE_INVALID"),
         };
 
