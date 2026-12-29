@@ -329,9 +329,9 @@ def test():
             proxy=None,
             close_timeout=1,
         ) as ws:
-            start = time.monotonic()
+            passive_start = time.monotonic()
             received = 0
-            while time.monotonic() - start < 5:
+            while time.monotonic() - passive_start < 5:
                 raw = ws.recv(timeout=2)
                 if not isinstance(raw, bytes):
                     continue
@@ -341,10 +341,10 @@ def test():
             else:
                 raise AssertionError("static tail missing")
             results["frames_through_tail"] = received
-            while time.monotonic() - start < 50 and call("/healthz")["runningSessions"]:
+            while time.monotonic() - passive_start < 50 and call("/healthz")["runningSessions"]:
                 time.sleep(0.5)
             assert call(api)["sessions"][0]["state"] == "HIBERNATED"
-            results["passive_idle_s"] = round(time.monotonic() - start, 1)
+            results["passive_idle_s"] = round(time.monotonic() - passive_start, 1)
         assert observe(s)["summary"]["targets"]
         return
     if stage == "focus":
