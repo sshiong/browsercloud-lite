@@ -316,6 +316,7 @@ pub struct LiteRuntime {
     capacity_lock: Arc<Mutex<()>>,
     temporary_private_grants:
         Arc<std::sync::Mutex<HashMap<String, Vec<TemporaryPrivateHostGrant>>>>,
+    sleeping_caches: Mutex<std::collections::VecDeque<String>>,
     warm_transition: Arc<Mutex<()>>,
     warm_demand: Arc<std::sync::Mutex<Instant>>,
     warm_pool: Arc<Mutex<Vec<WarmInstance>>>,
@@ -370,6 +371,7 @@ impl LiteRuntime {
             in_flight_ops: Arc::new(std::sync::Mutex::new(HashMap::new())),
             capacity_lock: Arc::new(Mutex::new(())),
             temporary_private_grants: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            sleeping_caches: Mutex::default(),
             warm_transition: Arc::default(),
             warm_demand: Arc::new(std::sync::Mutex::new(Instant::now())),
             warm_pool: Arc::new(Mutex::new(Vec::new())),
@@ -882,6 +884,7 @@ impl LiteRuntime {
         let _ = self.store.update_session_state(id, "CLEANUP_PENDING", None);
         self.stop_live_session(id).await?;
         self.collector.forget_session(id).await;
+        self.supervisor.forget_retired(id).await;
         self.remove_session_cache(id).await?;
         self.store.update_session_state(id, "CLOSED", None)
     }
@@ -931,6 +934,10 @@ impl LiteRuntime {
         };
         self.stop_live_session(session_id).await?;
         if !params.hibernate {
+            self.sleeping_caches
+                .lock()
+                .await
+                .retain(|s| s != session_id);
             let _ = self.remove_session_cache(session_id).await;
         }
         let next_state = if params.hibernate {
@@ -964,6 +971,7 @@ impl LiteRuntime {
         drop(prof_lock);
         if !params.hibernate {
             self.collector.forget_session(session_id).await;
+            self.supervisor.forget_retired(session_id).await;
             self.prune_idle_session_locks().await;
         }
         Ok(json!({
@@ -1120,8 +1128,40 @@ impl LiteRuntime {
                 }
             }
         }
+        self.trim_sleeping_caches(pressured).await;
         self.prune_idle_session_locks().await;
         let _ = self.store.prune_old_audit_events(10_000);
+    }
+
+    // Only track directories whose browser exited under this supervisor.
+    // Never infer process death from stale SQLite state after a restart.
+    async fn trim_sleeping_caches(&self, pressured: bool) {
+        let retain = if pressured {
+            0
+        } else {
+            (self.config.max_sessions as usize).min(8)
+        };
+        for _ in 0..16 {
+            let id = {
+                let mut q = self.sleeping_caches.lock().await;
+                if q.len() <= retain {
+                    break;
+                }
+                q.pop_front().unwrap()
+            };
+            let lock = self.session_lock(&id).await;
+            let Ok(_guard) = lock.try_lock() else {
+                self.sleeping_caches.lock().await.push_back(id);
+                break;
+            };
+            if !self.is_live(&id).await
+                && matches!(self.store.get_session(&id),Ok(Some(s)) if s.state=="HIBERNATED" || s.state=="CRASHED")
+                && self.remove_session_cache(&id).await.is_err()
+            {
+                self.sleeping_caches.lock().await.push_back(id);
+                break;
+            }
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -1469,7 +1509,14 @@ impl LiteRuntime {
             (session_id.to_owned(), None)
         };
         self.collector.unregister_runtime(session_id).await;
-        let stop_err = self.supervisor.stop(&runtime_key).await.err();
+        self.supervisor.stop(&runtime_key).await?;
+        if runtime_key == session_id
+            && matches!(self.store.get_session(session_id),Ok(Some(s)) if is_running_state(&s.state))
+        {
+            let mut q = self.sleeping_caches.lock().await;
+            q.retain(|s| s != session_id);
+            q.push_back(session_id.to_owned());
+        }
         if let Some((warm_profile_dir, target_profile_dir, warm_cache_dir)) = warm_handoff {
             if warm_profile_dir.exists() {
                 if let Some(parent) = target_profile_dir.parent() {
@@ -1494,9 +1541,7 @@ impl LiteRuntime {
                     .update_session_state(session_id, "HIBERNATED", None);
             }
         }
-        if let Some(err) = stop_err {
-            return Err(err);
-        }
+
         Ok(())
     }
 

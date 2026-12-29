@@ -1151,6 +1151,14 @@ impl ChromiumRuntimeSupervisor {
             .is_ok()
     }
 
+    /// Only for permanently retired identities, never for a hibernate/restart.
+    pub async fn forget_retired(&self, id: &str) {
+        let _guard = self.lifecycle_guard(id).await;
+        if !self.runtimes.lock().await.contains_key(id) {
+            self.generations.lock().await.remove(id);
+        }
+    }
+
     /// Node 重启后从本地 Journal 恢复 generation 下界，避免复用旧世代。
     pub async fn ensure_generation_at_least(&self, session_id: &str, generation: u64) {
         let mut generations = self.generations.lock().await;
