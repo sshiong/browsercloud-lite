@@ -462,7 +462,7 @@ impl CdpStateCollector {
                     enabled: !element.disabled && element.getAttribute('aria-disabled') !== 'true',
                     visible: visibility.visible,
                     sensitive,
-                    focused: element.ownerDocument.activeElement === element,
+                    focused: element.getRootNode().activeElement === element,
                     checked: 'checked' in element ? !!element.checked : null,
                     selected: 'selected' in element ? !!element.selected : null,
                     interactive: interactiveCandidate(element),

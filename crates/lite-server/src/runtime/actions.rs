@@ -848,6 +848,38 @@ impl LiteRuntime {
         }
     }
 
+    // Hover listeners can move controls and click listeners can redirect focus.
+    // Recheck the document-bound ID and the receiver before dispatching input.
+    async fn confirm_receiver(
+        &self,
+        session_id: &str,
+        ws: &str,
+        target: &state_collector::ResolvedTarget,
+        focused: bool,
+    ) -> Result<()> {
+        let (state, page) = Box::pin(self.refresh_bound(session_id)).await?;
+        ensure!(page == ws, "STALE_TARGET");
+        let hit = self
+            .collector
+            .resolve_target(session_id, &target.element_id, state.target_revision)
+            .await?;
+        if focused {
+            ensure!(
+                state
+                    .targets
+                    .iter()
+                    .any(|t| t.element_id == target.element_id && t.focused),
+                "FOCUS_CHANGED"
+            );
+        } else {
+            ensure!(
+                hit.bounds == target.bounds && hit.checked == target.checked,
+                "STALE_TARGET"
+            );
+        }
+        Ok(())
+    }
+
     async fn execute_single_step(
         &self,
         caller: &AgentTokenRecord,
@@ -1044,7 +1076,7 @@ impl LiteRuntime {
                     seq
                 };
 
-                let exec: Result<()> = async {
+                let exec: Result<()> = Box::pin(async {
                     match action.as_str() {
                         "hover" => {
                             glide(&input, (cx, cy), step.duration_ms.unwrap_or(80), &mut next)
@@ -1056,36 +1088,24 @@ impl LiteRuntime {
                             if need_move {
                                 glide(&input, (cx, cy), step.duration_ms.unwrap_or(64), &mut next)
                                     .await?;
-                                // Hover can replace or move the control during the glide.
-                                let (fresh, page) = self.refresh_bound(session_id).await?;
-                                ensure!(page == ws, "STALE_TARGET");
-                                let hit = self
-                                    .collector
-                                    .resolve_target(
-                                        session_id,
-                                        &target.element_id,
-                                        fresh.target_revision,
-                                    )
+                                self.confirm_receiver(session_id, &ws, &target, false)
                                     .await?;
-                                ensure!(
-                                    hit.bounds == target.bounds
-                                        && hit.enabled
-                                        && hit.visible
-                                        && !hit.occluded,
-                                    "STALE_TARGET"
-                                );
                             }
                             input.mouse_click(0, 1, next()).await?;
                         }
                         "double_click" => {
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(0, 2, next()).await?;
                         }
                         "right_click" => {
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(2, 1, next()).await?;
                         }
@@ -1093,6 +1113,8 @@ impl LiteRuntime {
                             if target.checked != Some(true) {
                                 if need_move {
                                     input.mouse_move(cx, cy, next()).await?;
+                                    self.confirm_receiver(session_id, &ws, &target, false)
+                                        .await?;
                                 }
                                 input.mouse_click(0, 1, next()).await?;
                             }
@@ -1101,6 +1123,8 @@ impl LiteRuntime {
                             if target.checked != Some(false) {
                                 if need_move {
                                     input.mouse_move(cx, cy, next()).await?;
+                                    self.confirm_receiver(session_id, &ws, &target, false)
+                                        .await?;
                                 }
                                 input.mouse_click(0, 1, next()).await?;
                             }
@@ -1108,8 +1132,12 @@ impl LiteRuntime {
                         "clear" => {
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(0, 1, next()).await?;
+                            self.confirm_receiver(session_id, &ws, &target, true)
+                                .await?;
                             input.select_all(next()).await?;
                             input.key_down(InputKey::Backspace, next()).await?;
                             input.key_up(InputKey::Backspace, next()).await?;
@@ -1136,8 +1164,12 @@ impl LiteRuntime {
                             };
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(0, 1, next()).await?;
+                            self.confirm_receiver(session_id, &ws, &target, true)
+                                .await?;
                             input.insert_text(text, next()).await?;
                         }
                         "fill" => {
@@ -1162,8 +1194,12 @@ impl LiteRuntime {
                             };
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(0, 1, next()).await?;
+                            self.confirm_receiver(session_id, &ws, &target, true)
+                                .await?;
                             select_all_and_type(&input, text, &mut next).await?;
                         }
                         "press_key" => {
@@ -1175,6 +1211,8 @@ impl LiteRuntime {
                             )?;
                             if need_move {
                                 input.mouse_move(cx, cy, next()).await?;
+                                self.confirm_receiver(session_id, &ws, &target, false)
+                                    .await?;
                             }
                             input.mouse_click(0, 1, next()).await?;
                             input.key_down(key.clone(), next()).await?;
@@ -1183,11 +1221,15 @@ impl LiteRuntime {
                         "mouse_down" => {
                             let btn = step.button.unwrap_or(0);
                             input.mouse_move(cx, cy, next()).await?;
+                            self.confirm_receiver(session_id, &ws, &target, false)
+                                .await?;
                             input.mouse_down(btn, next()).await?;
                         }
                         "mouse_up" | "drop" => {
                             let btn = step.button.unwrap_or(0);
                             input.mouse_move(cx, cy, next()).await?;
+                            self.confirm_receiver(session_id, &ws, &target, false)
+                                .await?;
                             input.mouse_up(btn, next()).await?;
                         }
                         "drag" | "drag_target" => {
@@ -1207,6 +1249,8 @@ impl LiteRuntime {
                             };
                             let duration = step.duration_ms.unwrap_or(240).clamp(80, 5000);
                             glide(&input, (cx, cy), 48, &mut next).await?;
+                            self.confirm_receiver(session_id, &ws, &target, false)
+                                .await?;
                             input.mouse_down(0, next()).await?;
                             if (cx, cy) == (end_x, end_y) {
                                 let mut rem = u64::from(duration);
@@ -1243,7 +1287,7 @@ impl LiteRuntime {
                         _ => bail!("ACTION_UNSUPPORTED"),
                     }
                     Ok(())
-                }
+                })
                 .await;
                 if let Err(error) = exec {
                     let _ = input.release_all().await;

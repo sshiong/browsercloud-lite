@@ -309,6 +309,17 @@ def test():
         results["after"] = usage()
         return
     global page
+    if stage == "focus":
+        page = b"""<button>test</button><input aria-label=editor onfocus="document.querySelector('textarea').focus()"><textarea></textarea>"""
+        s = create()
+        editor = target(observe(s), "textbox")
+        r = call(
+            s + "/act-batch",
+            dict(steps=[dict(action="type", target=editor, value="fixture")]),
+        )
+        assert not r["succeeded"] and "FOCUS_CHANGED" in r["steps"][0]["error"], r
+        assert "fixture" not in json.dumps(observe(s))
+        return
     if stage == "region":
         page = b'<section id="box"><button>test</button></section><input aria-label=editor>'
         s = create()
