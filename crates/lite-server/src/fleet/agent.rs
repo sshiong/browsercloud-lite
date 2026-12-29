@@ -671,7 +671,7 @@ async fn mcp(State(f): State<Arc<Fleet>>, Json(req): Json<Value>) -> Response {
                 if tool["name"] == "browser_create" {
                     tool["description"]=json!("Allocate a new browser by tags and free capacity. Use interactive for local screen access. The node fixes the proxy.");
                     let props = tool["inputSchema"]["properties"].as_object_mut().unwrap();
-                    for key in ["proxy_url", "profile_id", "start"] {
+                    for key in ["proxy_url", "profile_id", "start", "idempotency_key"] {
                         props.remove(key);
                     }
                     props.insert(

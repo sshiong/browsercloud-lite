@@ -337,6 +337,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
+                    "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
                     "profile_id": { "type": "string" },
                     "proxy_url": { "type": "string", "description": "cred_... ref or admin proxy URL" },
                     "start_url": { "type": "string" },
