@@ -683,6 +683,16 @@ impl LiteRuntime {
         params: CreateSessionParams,
         profile_id: String,
     ) -> Result<Value> {
+        let isolation_mode = match params
+            .isolation_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None | Some("process") => "process".to_owned(),
+            Some("context") => bail!("ISOLATION_MODE_UNSUPPORTED"),
+            Some(_) => bail!("ISOLATION_MODE_INVALID"),
+        };
         self.store.check_profile_local(&profile_id)?;
         let bp = self.backpressure_snapshot().await;
         ensure!(bp.accepts_new_sessions, "NODE_BACKPRESSURE_REJECTED");
@@ -772,16 +782,6 @@ impl LiteRuntime {
                 "INVALID_VIEWPORT"
             );
         }
-        let isolation_mode = match params
-            .isolation_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            None | Some("process") => "process".to_owned(),
-            Some("context") => bail!("ISOLATION_MODE_UNSUPPORTED"),
-            Some(_) => bail!("ISOLATION_MODE_INVALID"),
-        };
 
         // Pre-flight running-quota, single-writer, and node capacity checks when starting immediately.
         let _cap = if params.start {
