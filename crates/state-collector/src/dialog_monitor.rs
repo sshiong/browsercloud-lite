@@ -187,6 +187,15 @@ async fn observe(
                     .and_then(serde_json::Value::as_str)
                     == Some("page") =>
             {
+                if let Some((_, context)) = endpoint.split_once('#') {
+                    if event
+                        .pointer("/params/targetInfo/browserContextId")
+                        .and_then(|v| v.as_str())
+                        != Some(context)
+                    {
+                        continue;
+                    }
+                }
                 let attached_session = bounded_text(
                     event
                         .pointer("/params/sessionId")
@@ -330,7 +339,10 @@ where
 
 async fn browser_websocket(endpoint: &str) -> anyhow::Result<String> {
     let version: CdpVersion = crate::CdpStateCollector::http_client()?
-        .get(format!("{endpoint}/json/version"))
+        .get(format!(
+            "{}/json/version",
+            endpoint.split('#').next().unwrap_or_default()
+        ))
         .send()
         .await?
         .error_for_status()?

@@ -222,7 +222,8 @@ pub(crate) async fn handle(
             .get(&s)
             .context("SESSION_NOT_RUNNING")?
             .files
-            .clone();
+            .clone()
+            .context("CONTEXT_FILES_DISABLED")?;
         rt.store.touch_session_activity(&s, None)?;
         match req {
             Request::List => Ok(json!({"downloads":*files.ready.lock().await})),

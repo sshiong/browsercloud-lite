@@ -346,6 +346,7 @@ impl LiteRuntime {
         params: ProfileOpParams,
     ) -> Result<Value> {
         let record = self.require_owned_session(caller, session_id)?;
+        ensure!(record.isolation_mode != "context", "CONTEXT_EPHEMERAL");
         if params.action == "list" {
             let checkpoints = self
                 .store
@@ -369,6 +370,7 @@ impl LiteRuntime {
     ) -> Result<Value> {
         let _active_op = self.begin_active_op(session_id);
         let record = self.require_owned_session(caller, session_id)?;
+        ensure!(record.isolation_mode != "context", "CONTEXT_EPHEMERAL");
         ensure!(
             self.store
                 .find_active_session_for_profile(&record.profile_id, Some(session_id))?

@@ -1,6 +1,7 @@
 //! Multi-browser L0 Lite Session Manager built directly on Rust Browser Runtime crates.
 
 mod actions;
+mod contexts;
 pub(crate) mod files;
 mod history;
 mod maintenance;
@@ -290,7 +291,7 @@ struct WarmInstance {
 struct LiveSessionState {
     metrics: Arc<LiteMetrics>,
     screens: Vec<screen::Feed>,
-    files: Arc<files::Transfers>,
+    files: Option<Arc<files::Transfers>>,
     control: Arc<Mutex<()>>,
     human: tokio::sync::watch::Sender<bool>,
     tabs_changed: tokio::sync::watch::Sender<()>,
@@ -310,6 +311,7 @@ pub struct LiteRuntime {
     pub vault: Arc<CredentialVault>,
     pub events: Arc<EventBus>,
     pub metrics: Arc<LiteMetrics>,
+    contexts: Mutex<Vec<contexts::Group>>,
     supervisor: Arc<ChromiumRuntimeSupervisor>,
     collector: Arc<CdpStateCollector>,
     live: Arc<Mutex<HashMap<String, LiveSessionState>>>,
@@ -368,6 +370,7 @@ impl LiteRuntime {
         }
         Ok(Self {
             limits,
+            contexts: Default::default(),
             supervisor: Arc::new(supervisor),
             collector: Arc::new(CdpStateCollector::new()),
             live: Arc::new(Mutex::new(HashMap::new())),
@@ -613,7 +616,18 @@ impl LiteRuntime {
             .filter(|s| !s.is_empty())
         {
             None | Some("process") => "process".to_owned(),
-            Some("context") => bail!("ISOLATION_MODE_UNSUPPORTED"),
+            Some("context") => {
+                ensure!(
+                    params.start
+                        && params.profile_id.is_none()
+                        && params.proxy_url.is_none()
+                        && params.viewport_width.is_none()
+                        && !self.limits.desktop_required
+                        && std::env::var("LITE_HEADED").as_deref() != Ok("true"),
+                    "ISOLATION_MODE_UNSUPPORTED"
+                );
+                "context".to_owned()
+            }
             Some(_) => bail!("ISOLATION_MODE_INVALID"),
         };
         self.store.check_profile_local(&profile_id)?;
@@ -648,36 +662,37 @@ impl LiteRuntime {
             .collect::<String>();
 
         let now = Utc::now().to_rfc3339();
-        let profile_and_request_hosts =
-            if let Some(existing) = self.store.get_profile(&profile_id)? {
-                ensure!(
-                    caller.has_scope("admin")
-                        || self
-                            .store
-                            .has_active_profile_grant(&profile_id, &caller.agent_id)?,
-                    "PROFILE_ACCESS_DENIED"
-                );
-                merge_private_hosts(&existing.allowed_private_hosts, &requested_private_hosts)
+        let profile_and_request_hosts = if isolation_mode == "context" {
+            requested_private_hosts.clone()
+        } else if let Some(existing) = self.store.get_profile(&profile_id)? {
+            ensure!(
+                caller.has_scope("admin")
+                    || self
+                        .store
+                        .has_active_profile_grant(&profile_id, &caller.agent_id)?,
+                "PROFILE_ACCESS_DENIED"
+            );
+            merge_private_hosts(&existing.allowed_private_hosts, &requested_private_hosts)
+        } else {
+            let owner_account = if caller.has_scope("admin") {
+                caller.agent_id.clone()
             } else {
-                let owner_account = if caller.has_scope("admin") {
-                    caller.agent_id.clone()
-                } else {
-                    "agent_admin".to_owned()
-                };
-                self.store.upsert_profile(&ProfileRecord {
-                    profile_id: profile_id.clone(),
-                    owner_account_id: owner_account,
-                    display_name: display_name.clone(),
-                    allowed_private_hosts: requested_private_hosts.clone(),
-                    created_at: now.clone(),
-                    updated_at: now.clone(),
-                })?;
-                if !caller.has_scope("admin") {
-                    self.store
-                        .grant_profile(&profile_id, &caller.agent_id, "agent_admin")?;
-                }
-                requested_private_hosts.clone()
+                "agent_admin".to_owned()
             };
+            self.store.upsert_profile(&ProfileRecord {
+                profile_id: profile_id.clone(),
+                owner_account_id: owner_account,
+                display_name: display_name.clone(),
+                allowed_private_hosts: requested_private_hosts.clone(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })?;
+            if !caller.has_scope("admin") {
+                self.store
+                    .grant_profile(&profile_id, &caller.agent_id, "agent_admin")?;
+            }
+            requested_private_hosts.clone()
+        };
 
         let effective_private_hosts =
             merge_private_hosts(&caller.allowed_private_hosts, &profile_and_request_hosts);
@@ -825,12 +840,16 @@ impl LiteRuntime {
         caller: &AgentTokenRecord,
         include_closed: bool,
     ) -> Result<Value> {
-        let sessions = if caller.has_scope("admin") {
+        let mut sessions = if caller.has_scope("admin") {
             self.store.list_sessions_for_admin(include_closed)?
         } else {
             self.store
                 .list_sessions_for_agent(&caller.agent_id, include_closed)?
         };
+        if !caller.has_scope("admin") {
+            sessions
+                .retain(|s| s.isolation_mode != "context" || s.owner_token_id == caller.token_id);
+        }
         Ok(json!({
             "sessions": sessions,
             "count": sessions.len(),
@@ -850,6 +869,10 @@ impl LiteRuntime {
         let sess_lock = self.session_lock(session_id).await;
         let _sess_guard = sess_lock.lock().await;
         let _record = self.require_owned_session(caller, session_id)?;
+        ensure!(
+            !params.hibernate || initial.isolation_mode != "context",
+            "CONTEXT_EPHEMERAL"
+        );
         let _control = if self.is_live(session_id).await {
             Some(self.agent_permit(session_id).await?)
         } else {
@@ -900,7 +923,7 @@ impl LiteRuntime {
         Ok(json!({
             "sessionId": session_id,
             "state": next_state,
-            "profilePreserved": true,
+            "profilePreserved": initial.isolation_mode!="context",
         }))
     }
 
@@ -921,7 +944,9 @@ impl LiteRuntime {
         let ids: Vec<String> = self.live.lock().await.keys().cloned().collect();
         for id in ids {
             let _ = self.stop_live_session(&id).await;
-            let _ = self.store.update_session_state(&id, "HIBERNATED", None);
+            if matches!(self.store.get_session(&id),Ok(Some(s)) if s.isolation_mode=="process") {
+                let _ = self.store.update_session_state(&id, "HIBERNATED", None);
+            }
         }
         let warm: Vec<WarmInstance> = self.warm_pool.lock().await.drain(..).collect();
         for inst in warm {
@@ -932,7 +957,7 @@ impl LiteRuntime {
         self.supervisor.stop_all().await;
     }
 
-    fn require_owned_session(
+    pub(crate) fn require_owned_session(
         &self,
         caller: &AgentTokenRecord,
         session_id: &str,
@@ -947,6 +972,14 @@ impl LiteRuntime {
             "SESSION_CLOSED"
         );
         if caller.has_scope("admin") {
+            return Ok(record);
+        }
+        if record.isolation_mode == "context" {
+            ensure!(
+                record.owner_agent_id == caller.agent_id
+                    && record.owner_token_id == caller.token_id,
+                "SESSION_ACCESS_DENIED"
+            );
             return Ok(record);
         }
         let profile_managed = self.store.get_profile(&record.profile_id)?.is_some();
@@ -1043,6 +1076,11 @@ impl LiteRuntime {
                 return Ok(());
             }
             let _ = self.stop_live_session(&record.session_id).await;
+            if record.isolation_mode == "context" {
+                self.store
+                    .update_session_state(&record.session_id, "CLOSED", None)?;
+                bail!("CONTEXT_EXPIRED");
+            }
         }
 
         ensure!(
@@ -1096,7 +1134,10 @@ impl LiteRuntime {
 
             // Clean Warm Pool handoff: only for brand-new empty profiles with no custom proxy, and
             // each warm instance is consumed once and never returned to the pool.
-            let claimed_warm = if profile_is_fresh && record.proxy_url.is_none() {
+            let claimed_warm = if record.isolation_mode != "context"
+                && profile_is_fresh
+                && record.proxy_url.is_none()
+            {
                 self.metrics
                     .warm_eligible
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1163,59 +1204,87 @@ impl LiteRuntime {
                         }
                     }
                     let cache_dir = self.config.data_dir.join("cache").join(&record.session_id);
-                    std::fs::create_dir_all(&profile_dir)?;
-                    std::fs::create_dir_all(&cache_dir)?;
+                    if record.isolation_mode == "context" {
+                        ensure!(
+                            !importing && record.state == "CREATING" && record.proxy_url.is_none(),
+                            "CONTEXT_EXPIRED"
+                        );
+                        let guard = EgressGuardHandle::spawn_configured(
+                            self.config.allow_private_network,
+                            permanent_private_hosts.clone(),
+                            temporary_egress_pairs.clone(),
+                            None,
+                        )
+                        .await?;
+                        let (key, endpoint) =
+                            Box::pin(self.allocate_context(record, &guard.proxy_url)).await?;
+                        (key, endpoint, None, Some(guard))
+                    } else {
+                        std::fs::create_dir_all(&profile_dir)?;
+                        std::fs::create_dir_all(&cache_dir)?;
 
-                    // Always launch Chromium behind the built-in egress guard so custom proxy_url
-                    // cannot bypass cloud-metadata blocking or Admin-configured intranet scope.
-                    let upstream = record
-                        .proxy_url
-                        .as_deref()
-                        .map(|raw| self.proxy_config(&record.owner_agent_id, raw))
-                        .transpose()?;
-                    let guard = EgressGuardHandle::spawn_configured(
-                        self.config.allow_private_network,
-                        permanent_private_hosts.clone(),
-                        temporary_egress_pairs.clone(),
-                        upstream,
-                    )
-                    .await?;
-                    let proxy_server = Some(guard.proxy_url.clone());
-                    let guard = Some(guard);
+                        // Always launch Chromium behind the built-in egress guard so custom proxy_url
+                        // cannot bypass cloud-metadata blocking or Admin-configured intranet scope.
+                        let upstream = record
+                            .proxy_url
+                            .as_deref()
+                            .map(|raw| self.proxy_config(&record.owner_agent_id, raw))
+                            .transpose()?;
+                        let guard = EgressGuardHandle::spawn_configured(
+                            self.config.allow_private_network,
+                            permanent_private_hosts.clone(),
+                            temporary_egress_pairs.clone(),
+                            upstream,
+                        )
+                        .await?;
+                        let proxy_server = Some(guard.proxy_url.clone());
+                        let guard = Some(guard);
 
-                    let spec = RuntimeSpec {
-                        session_id: record.session_id.clone(),
-                        runtime_build_id: if importing {
-                            "lite-import-v1"
-                        } else {
-                            "lite-chromium-v1"
-                        }
-                        .to_owned(),
-                        profile_dir,
-                        cache_dir,
-                        proxy_server,
-                        display: String::new(),
-                        cdp_port: 0,
-                        vnc_port: None,
-                        extension_dirs: Vec::new(),
-                        resource_limits: self.limits.clone(),
-                        browser_identity: BrowserIdentitySpec::default(),
-                    };
-                    let handle = self.supervisor.start(spec).await?;
-                    (record.session_id.clone(), handle.cdp_endpoint, None, guard)
+                        let spec = RuntimeSpec {
+                            session_id: record.session_id.clone(),
+                            runtime_build_id: if importing {
+                                "lite-import-v1"
+                            } else {
+                                "lite-chromium-v1"
+                            }
+                            .to_owned(),
+                            profile_dir,
+                            cache_dir,
+                            proxy_server,
+                            display: String::new(),
+                            cdp_port: 0,
+                            vnc_port: None,
+                            extension_dirs: Vec::new(),
+                            resource_limits: self.limits.clone(),
+                            browser_identity: BrowserIdentitySpec::default(),
+                        };
+                        let handle = self.supervisor.start(spec).await?;
+                        (record.session_id.clone(), handle.cdp_endpoint, None, guard)
+                    }
                 };
 
             self.collector
                 .register_runtime(&record.session_id, &cdp_endpoint)
                 .await?;
-            let (_, input_res, files_res) = tokio::join!(
+            let (input, files) = if record.isolation_mode == "context" {
                 self.collector
-                    .start_native_dialog_monitor(&record.session_id),
-                CdpDesktopInput::connect(&cdp_endpoint),
-                files::Transfers::start(&self.config.data_dir, &cdp_endpoint),
-            );
-            let input = Arc::new(input_res?);
-            let files = Arc::new(files_res?);
+                    .start_native_dialog_monitor(&record.session_id)
+                    .await?;
+                let ws = self
+                    .collector
+                    .active_page_websocket(&record.session_id)
+                    .await?;
+                (Arc::new(CdpDesktopInput::from_page(ws)?), None)
+            } else {
+                let (_, input_res, files_res) = tokio::join!(
+                    self.collector
+                        .start_native_dialog_monitor(&record.session_id),
+                    CdpDesktopInput::connect(&cdp_endpoint),
+                    files::Transfers::start(&self.config.data_dir, &cdp_endpoint),
+                );
+                let input = Arc::new(input_res?);
+                (input, Some(Arc::new(files_res?)))
+            };
             // Standalone headless shell has no native tab restore. Only reopen
             // operator-approved GET paths, never replay forms, actions or imports.
             if !importing
@@ -1301,6 +1370,7 @@ impl LiteRuntime {
             grants.remove(session_id);
         }
         let removed = self.live.lock().await.remove(session_id);
+        let pending = removed.is_none();
         let (runtime_key, warm_handoff) = if let Some(live) = removed {
             let _ = live.input.release_all().await;
             let _ = live.cdp_endpoint;
@@ -1309,7 +1379,15 @@ impl LiteRuntime {
             (session_id.to_owned(), None)
         };
         self.collector.unregister_runtime(session_id).await;
-        self.supervisor.stop(&runtime_key).await?;
+        if runtime_key.starts_with("ses_ctx_")
+            || (pending
+                && matches!(self.store.get_session(session_id),Ok(Some(s)) if s.isolation_mode=="context"))
+        {
+            self.release_context(session_id).await?;
+            self.collector.forget_session(session_id).await;
+        } else {
+            self.supervisor.stop(&runtime_key).await?;
+        }
         if runtime_key == session_id
             && matches!(self.store.get_session(session_id),Ok(Some(s)) if is_running_state(&s.state))
         {
@@ -1335,7 +1413,10 @@ impl LiteRuntime {
             }
         }
         if let Ok(Some(current)) = self.store.get_session(session_id) {
-            if is_running_state(&current.state) {
+            if current.isolation_mode == "context" {
+                self.store
+                    .update_session_state(session_id, "CLOSED", None)?;
+            } else if is_running_state(&current.state) {
                 let _ = self
                     .store
                     .update_session_state(session_id, "HIBERNATED", None);

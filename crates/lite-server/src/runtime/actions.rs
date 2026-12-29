@@ -586,6 +586,7 @@ impl LiteRuntime {
         let can_page_hint = params.mode == "app_condition"
             && params.text.is_none()
             && (params.title_contains.is_some() || params.url_contains.is_some());
+        let mut first_title_check = true;
         let mut previous_hash: Option<String> = None;
         let mut previous_visual_hash: Option<String> = None;
         let mut stable_visual_count: u32 = 0;
@@ -691,6 +692,22 @@ impl LiteRuntime {
             // Avoid full DOM traversal while waiting solely on title/url predicates.
             // Always confirm with a fresh full read once the hint matches.
             if can_page_hint && left > Duration::from_millis(15) {
+                if first_title_check
+                    && params.url_contains.is_none()
+                    && left > Duration::from_millis(105)
+                {
+                    first_title_check = false;
+                    if matches!(
+                        timeout(
+                            Duration::from_millis(90),
+                            Box::pin(self.collector.title_changed(session_id, &state.title))
+                        )
+                        .await,
+                        Ok(Some(true))
+                    ) {
+                        continue;
+                    }
+                }
                 loop {
                     let rem = deadline.saturating_duration_since(Instant::now());
                     if rem <= Duration::from_millis(15) {
@@ -698,7 +715,12 @@ impl LiteRuntime {
                     }
                     wait_or_change(
                         &mut events,
-                        poll_delay(budget.saturating_sub(rem)).min(rem - Duration::from_millis(10)),
+                        if budget.saturating_sub(rem) < Duration::from_millis(100) {
+                            Duration::from_millis(10)
+                        } else {
+                            poll_delay(budget.saturating_sub(rem))
+                        }
+                        .min(rem - Duration::from_millis(10)),
                     )
                     .await;
                     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -866,27 +888,20 @@ impl LiteRuntime {
         target: &state_collector::ResolvedTarget,
         focused: bool,
     ) -> Result<()> {
-        let (state, page) = Box::pin(self.refresh_bound(session_id)).await?;
-        ensure!(page == ws, "STALE_TARGET");
-        let hit = self
-            .collector
-            .resolve_target(session_id, &target.element_id, state.target_revision)
-            .await?;
-        if focused {
-            ensure!(
-                state
-                    .targets
-                    .iter()
-                    .any(|t| t.element_id == target.element_id && t.focused),
-                "FOCUS_CHANGED"
-            );
-        } else {
-            ensure!(
-                hit.bounds == target.bounds && hit.checked == target.checked,
-                "STALE_TARGET"
-            );
-        }
-        Ok(())
+        let started = Instant::now();
+        let result = Box::pin(
+            self.collector
+                .confirm_receiver(session_id, ws, target, focused),
+        )
+        .await;
+        self.metrics
+            .full_collect
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.metrics.collect_us.fetch_add(
+            started.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        result
     }
 
     async fn execute_single_step(

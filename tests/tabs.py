@@ -5,6 +5,7 @@ import base64
 import http.server
 import json
 import io
+import os
 from PIL import Image
 import pathlib
 import tempfile
@@ -38,6 +39,7 @@ async def test(c):
                 start_url=c.origin + "/" + page,
                 allowed_private_hosts=c.policy,
                 interactive=True,
+                isolation_mode="context" if os.getenv("TEST_CONTEXT") == "1" else "process",
             ),
             status=201,
         )["session"]["sessionId"]

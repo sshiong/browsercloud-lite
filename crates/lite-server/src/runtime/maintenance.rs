@@ -61,10 +61,23 @@ impl LiteRuntime {
                         continue;
                     }
                     tracing::warn!(session_id, ?health, "Detected crashed Chromium runtime");
-                    let _ = self.stop_live_session(&session_id).await;
-                    let _ = self
-                        .store
-                        .update_session_state(&session_id, "CRASHED", None);
+                    if self.stop_live_session(&session_id).await.is_err()
+                        && record.isolation_mode == "context"
+                    {
+                        let _ =
+                            self.store
+                                .update_session_state(&session_id, "CLEANUP_PENDING", None);
+                        continue;
+                    }
+                    let _ = self.store.update_session_state(
+                        &session_id,
+                        if record.isolation_mode == "context" {
+                            "CLOSED"
+                        } else {
+                            "CRASHED"
+                        },
+                        None,
+                    );
                 }
             }
         }
@@ -135,10 +148,25 @@ impl LiteRuntime {
                             idle_seconds = fresh_idle,
                             "Auto-hibernating idle session"
                         );
-                        let _ = self.stop_live_session(&fresh.session_id).await;
-                        let _ =
-                            self.store
-                                .update_session_state(&fresh.session_id, "HIBERNATED", None);
+                        if self.stop_live_session(&fresh.session_id).await.is_err()
+                            && fresh.isolation_mode == "context"
+                        {
+                            let _ = self.store.update_session_state(
+                                &fresh.session_id,
+                                "CLEANUP_PENDING",
+                                None,
+                            );
+                            continue;
+                        }
+                        let _ = self.store.update_session_state(
+                            &fresh.session_id,
+                            if fresh.isolation_mode == "context" {
+                                "CLOSED"
+                            } else {
+                                "HIBERNATED"
+                            },
+                            None,
+                        );
                     }
                 }
             }

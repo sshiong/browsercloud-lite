@@ -1201,6 +1201,10 @@ async fn rest_cdp_ws_proxy(
     if !caller.has_scope("admin") || std::env::var("LITE_TRUSTED_CDP").as_deref() != Ok("true") {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !matches!(rt.require_owned_session(&caller,&session_id), Ok(r) if r.isolation_mode=="process")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let upstream_ws_url = match rt.active_page_ws_for_agent(&caller, &session_id).await {
         Ok(url) => url,
         Err(err) => return map_runtime_error(err).into_response(),

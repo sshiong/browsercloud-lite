@@ -699,6 +699,7 @@ pub enum DropdownSelectionProbe {
 }
 
 tokio::task_local! {static EXTENDED_SCAN: ();}
+tokio::task_local! {static RECEIVER_PATH: String;}
 /// Explicit, bounded search. This scope includes revalidation after auto-scroll.
 pub async fn extended_scan<F: std::future::Future>(task: F) -> F::Output {
     EXTENDED_SCAN.scope((), task).await
@@ -1593,12 +1594,13 @@ impl CdpStateCollector {
             );
         }
         let browser = Self::browser_websocket(&endpoint).await?;
-        let result = Self::cdp_command_with_params(
-            &browser,
-            "Target.createTarget",
-            402,
-            serde_json::json!({"url": url, "newWindow": false, "background": false}),
-        )
+        let result = Self::cdp_command_with_params(&browser, "Target.createTarget", 402, {
+            let mut args = serde_json::json!({"url": url, "newWindow": false, "background": false});
+            if let Some((_, id)) = endpoint.split_once('#') {
+                args["browserContextId"] = id.into();
+            }
+            args
+        })
         .await?;
         let tab_id = result
             .get("targetId")
@@ -1755,6 +1757,37 @@ impl CdpStateCollector {
     }
 
     async fn list_targets(endpoint: &str) -> anyhow::Result<Vec<CdpTarget>> {
+        // The fragment is internal metadata. Never send it to Chrome or fall
+        // back to unscoped discovery on an error.
+        if let Some((base, context)) = endpoint.split_once('#') {
+            let browser = Self::browser_websocket(base).await?;
+            let infos = Self::cdp_command_with_params(
+                &browser,
+                "Target.getTargets",
+                401,
+                serde_json::json!({}),
+            )
+            .await?;
+            let pages = infos["targetInfos"]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("CONTEXT_DISCOVERY_FAILED"))?;
+            let mut targets: Vec<CdpTarget> = Self::http_client()?
+                .get(format!("{base}/json/list"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            targets.retain(|t| {
+                t.target_type == "page"
+                    && pages.iter().any(|p| {
+                        p["browserContextId"] == context
+                            && p["targetId"] == t.id
+                            && p["type"] == "page"
+                    })
+            });
+            return Ok(targets);
+        }
         Ok(Self::http_client()?
             .get(format!("{endpoint}/json/list"))
             .send()
@@ -1765,6 +1798,7 @@ impl CdpStateCollector {
     }
 
     async fn browser_websocket(endpoint: &str) -> anyhow::Result<String> {
+        let endpoint = endpoint.split('#').next().unwrap_or_default();
         let version: CdpVersion = Self::http_client()?
             .get(format!("{endpoint}/json/version"))
             .send()
@@ -2451,6 +2485,66 @@ impl CdpStateCollector {
         anyhow::bail!("Extension CDP websocket closed before reload was accepted")
     }
 
+    /// Recheck the live receiver without publishing a new observation or
+    /// serializing unrelated targets. Keep both loader fences and ambiguity checks.
+    pub async fn confirm_receiver(
+        &self,
+        id: &str,
+        ws: &str,
+        target: &ResolvedTarget,
+        focused: bool,
+    ) -> anyhow::Result<()> {
+        let lock = self.collection_lock(id).await?;
+        let _guard = lock.lock().await;
+        let tabs = self.tab_snapshot(id).await?;
+        anyhow::ensure!(tabs.active_websocket_url == ws, "STALE_TARGET");
+        let (dialogs, fresh) = self.native_dialog_snapshot(id, &tabs.tabs).await;
+        anyhow::ensure!(
+            !fresh || !dialogs.iter().any(|d| d.tab_id == tabs.active_tab_id),
+            "STALE_TARGET"
+        );
+        let mut page = RECEIVER_PATH
+            .scope(target.path.clone(), self.pooled_page(id, ws))
+            .await?;
+        anyhow::ensure!(
+            !page.truncated || EXTENDED_SCAN.try_with(|_| ()).is_err(),
+            "EXTENDED_SCAN_TRUNCATED"
+        );
+        page.targets
+            .iter_mut()
+            .for_each(Self::seal_semantic_context);
+        Self::reject_semantically_ambiguous_targets(&mut page.targets);
+        let t = page
+            .targets
+            .iter()
+            .find(|t| {
+                t.path == target.path
+                    && Self::scoped_element_id(t, &page.url, &tabs.active_tab_id)
+                        == target.element_id
+            })
+            .ok_or_else(|| anyhow::anyhow!("STALE_TARGET"))?;
+        anyhow::ensure!(
+            t.interactive
+                && t.visible
+                && t.enabled
+                && t.in_viewport
+                && !t.occluded
+                && t.bounds
+                    .as_ref()
+                    .is_some_and(|b| b.width > 0. && b.height > 0.),
+            "STALE_TARGET"
+        );
+        if focused {
+            anyhow::ensure!(t.focused, "FOCUS_CHANGED");
+        } else {
+            anyhow::ensure!(
+                t.bounds.as_ref() == Some(&target.bounds) && t.checked == target.checked,
+                "STALE_TARGET"
+            );
+        }
+        Ok(())
+    }
+
     pub async fn resolve_target(
         &self,
         session_id: &str,
@@ -3046,6 +3140,7 @@ impl CdpStateCollector {
             .get(session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("session runtime is not registered"))?;
+        anyhow::ensure!(!endpoint.contains('#'), "CONTEXT_RESIZE_DISABLED");
         let snap = self.tab_snapshot(session_id).await?;
         let (dw, dh) = match Self::cdp_command_with_params(
             &snap.active_websocket_url,

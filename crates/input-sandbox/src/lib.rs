@@ -217,6 +217,10 @@ impl CdpDesktopInput {
                 return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("CDP has no page target")))
             }
         };
+        Self::from_page(websocket_url)
+    }
+
+    pub fn from_page(websocket_url: String) -> anyhow::Result<Self> {
         Self::require_loopback_websocket(&websocket_url)?;
         Ok(Self {
             websocket_url: Arc::new(RwLock::new(websocket_url)),

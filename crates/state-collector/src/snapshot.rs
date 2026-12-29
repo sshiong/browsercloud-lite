@@ -81,6 +81,57 @@ impl CdpStateCollector {
         None
     }
 
+    /// One short renderer-side wakeup. No caller predicate or input goes to the page.
+    /// Use a separate isolated world so page scripts cannot replace the observer.
+    pub async fn title_changed(&self, id: &str, previous: &str) -> Option<bool> {
+        let lock = self.collection_lock(id).await.ok()?;
+        let _guard = lock.try_lock().ok()?;
+        let (url, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
+        let end = tokio::time::Instant::now() + Duration::from_millis(90);
+        let (_, frame) = Self::query_document_frame(&mut socket, 9, end).await.ok()?;
+        let mut world = None;
+        for seq in [10, 11] {
+            let msg = if seq == 10 {
+                serde_json::json!({"id":seq,"method":"Page.createIsolatedWorld","params":{"frameId":frame,"worldName":"lite-wait"}})
+            } else {
+                let js=r#"new Promise(resolve=>{
+                  const before=__PREVIOUS__;
+                  const current=()=>document.title.slice(0,1024);
+                  if(current()!==before || !document.head){resolve(true);return}
+                  let timer;
+                  const done=()=>{observer.disconnect();clearTimeout(timer);resolve(current()!==before)};
+                  const observer=new MutationObserver(()=>{if(current()!==before)done()});
+                  observer.observe(document.head,{childList:true,characterData:true,subtree:true});
+                  timer=setTimeout(done,60)
+                })"#.replace("__PREVIOUS__",&serde_json::to_string(previous).ok()?);
+                serde_json::json!({"id":seq,"method":"Runtime.evaluate","params":{"contextId":world?,"expression":js,"returnByValue":true,"awaitPromise":true}})
+            };
+            COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            socket.send(Message::Text(msg.to_string())).await.ok()?;
+            loop {
+                let message = socket.next().await?.ok()?;
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+                if v["id"] != seq {
+                    continue;
+                }
+                if seq == 10 {
+                    world = Some(v["result"]["executionContextId"].as_i64()?);
+                    break;
+                }
+                let changed = v["result"]["result"]["value"].as_bool()?;
+                self.snapshot_pool
+                    .lock()
+                    .await
+                    .insert(id.to_owned(), (url, socket));
+                return Some(changed);
+            }
+        }
+        None
+    }
+
     pub async fn title_hint(&self, id: &str) -> Option<String> {
         self.page_hint(id).await.map(|(t, _)| t)
     }
@@ -430,8 +481,25 @@ impl CdpStateCollector {
                 }
               };
               walk(root);
-              const targets = candidates
-                .slice(0, budget)
+              // A receiver check needs geometry only for the target and
+              // possible ambiguity witnesses. Keep all matches for Rust to
+              // apply the same semantic, visibility and actionability fences.
+              const receiverPath = null;
+              let subset = candidates.slice(0, budget);
+              if (receiverPath !== null) {
+                const hit = subset.find(c => c.path === receiverPath);
+                if (!hit) subset = [];
+                else {
+                  const role = roleFor(hit.element);
+                  const sensitive = sensitiveFor(hit.element);
+                  const name = sensitive ? null : nameFor(hit.element);
+                  subset = subset.filter(c => c.path === receiverPath ||
+                    (c.frameId === hit.frameId && roleFor(c.element) === role &&
+                      sensitiveFor(c.element) === sensitive &&
+                      (sensitive || nameFor(c.element) === name)));
+                }
+              }
+              const targets = subset
                 .map(({ element, path, frameId, offsetX, offsetY }) => {
                   const rect = element.getBoundingClientRect();
                   const visibility = visibilityFor(element, rect, offsetX, offsetY);
@@ -532,7 +600,19 @@ impl CdpStateCollector {
             } else {
                 &FULL
             };
-            cache.get_or_init(|| Self::snapshot_request(None)).clone()
+            let template = cache.get_or_init(|| Self::snapshot_request(None));
+            RECEIVER_PATH
+                .try_with(|path| {
+                    // The path is a JS string literal inside a JSON string.
+                    let literal = serde_json::to_string(path).expect("path");
+                    let encoded = serde_json::to_string(&literal).expect("literal");
+                    template.replacen(
+                        "const receiverPath = null;",
+                        &format!("const receiverPath = {};", &encoded[1..encoded.len() - 1]),
+                        1,
+                    )
+                })
+                .unwrap_or_else(|_| template.clone())
         } else {
             Self::snapshot_request(root_selector)
         };

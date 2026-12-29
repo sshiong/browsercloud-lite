@@ -224,6 +224,7 @@ impl LiteRuntime {
             return Ok(bytes);
         }
         let record = self.require_owned_session(caller, id)?;
+        ensure!(record.isolation_mode != "context", "CONTEXT_EPHEMERAL");
         let pid = &record.profile_id;
         let pl = self.profile_lock(pid).await;
         let _profile = pl.lock().await;

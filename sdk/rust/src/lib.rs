@@ -398,7 +398,24 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)
     }
     pub async fn open(&self, options: Open) -> Result<Session> {
-        let mut result: Value = self.post("", &options, 100).await?;
+        self.open_request(&options).await
+    }
+    /// Open a disposable, headless BrowserContext. Closing discards all browser data.
+    pub async fn open_context(&self, options: Open) -> Result<Session> {
+        #[derive(Serialize)]
+        struct Request {
+            #[serde(flatten)]
+            options: Open,
+            isolation_mode: &'static str,
+        }
+        self.open_request(&Request {
+            options,
+            isolation_mode: "context",
+        })
+        .await
+    }
+    async fn open_request(&self, request: &impl Serialize) -> Result<Session> {
+        let mut result: Value = self.post("", request, 100).await?;
         let mut s = self.attach(
             result["session"]["sessionId"]
                 .as_str()

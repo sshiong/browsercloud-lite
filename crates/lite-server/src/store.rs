@@ -356,7 +356,7 @@ impl LiteStore {
         let missing_profile_ids: Vec<String> = {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT profile_id FROM (
-                    SELECT profile_id FROM browser_sessions
+                    SELECT profile_id FROM browser_sessions WHERE isolation_mode != 'context'
                     UNION
                     SELECT profile_id FROM profile_checkpoints
                  ) legacy
@@ -1121,7 +1121,7 @@ impl LiteStore {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let affected = conn.execute(
-            "UPDATE browser_sessions SET state = 'HIBERNATED', updated_at = ?1
+            "UPDATE browser_sessions SET state = CASE WHEN isolation_mode='context' THEN 'CLOSED' ELSE 'HIBERNATED' END, updated_at = ?1
              WHERE state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')",
             params![now],
         )?;

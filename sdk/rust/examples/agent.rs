@@ -18,13 +18,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &env::var("BROWSER_URL")?,
         &env::var("LITE_BOOTSTRAP_TOKEN")?,
     )?;
-    let mut s = client
-        .open(Open {
-            start_url: Some(env::var("TEST_PAGE")?),
-            allowed_private_hosts: vec!["127.0.0.1".into()],
-            ..Open::default()
-        })
-        .await?;
+    let opts = Open {
+        start_url: Some(env::var("TEST_PAGE")?),
+        allowed_private_hosts: vec!["127.0.0.1".into()],
+        ..Open::default()
+    };
+    let mut s = if env::var("TEST_CONTEXT").as_deref() == Ok("1") {
+        client.open_context(opts).await?
+    } else {
+        client.open(opts).await?
+    };
     let first = s.observe().await?;
     assert_eq!(first.view.mode, "full");
     assert!(first.view.more);

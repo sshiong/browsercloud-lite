@@ -100,6 +100,8 @@ def call(path, data=None, status=200, auth=None, method=None):
 
 
 def create(**params):
+    if stage in ("context", "context_crash", "context_idle"):
+        params["isolation_mode"] = "context"
     t = time.monotonic()
     r = call(
         api, dict(start_url=origin, allowed_private_hosts=["127.0.0.1"], **params), 201
@@ -151,6 +153,70 @@ def test():
         except OSError:
             time.sleep(0.05)
     assert results["health"] == "UP"
+    if stage == "context_idle":
+        a = create()
+        b = create()
+        observe(a)
+        begin = time.monotonic()
+        while time.monotonic() - begin < 55:
+            observe(b)
+            if call(api)["count"] == 1:
+                break
+            time.sleep(1)
+        assert call(api)["count"] == 1
+        assert observe(b)["summary"]["title"] == "fixture"
+        call(a + "/observe", {}, 422)
+        results["idle_expired_s"] = round(time.monotonic() - begin, 2)
+        p.terminate()
+        p.wait(20)
+        assert not list((pathlib.Path(data) / "contexts").glob("ses_ctx_*"))
+        p = subprocess.Popen(
+            ["target/" + os.getenv("BUILD", "debug") + "/browsercloud-lite"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+        )
+        for _ in range(100):
+            try:
+                if call("/healthz")["status"] == "UP":
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert call(api)["count"] == 0
+        assert call("/api/v1/lite/profiles")["profiles"] == []
+        results["closed_after_restart"] = True
+        return
+    if stage == "context_crash":
+
+        def parents():
+            return {
+                int(row.split()[0])
+                for row in subprocess.check_output(
+                    ["ps", "-axo", "pid=,ppid=,command="], text=True
+                ).splitlines()
+                if len(row.split()) > 2
+                and row.split()[1] == str(p.pid)
+                and "--user-data-dir=" + data + "/contexts/" in row
+            }
+
+        a = create()
+        (first,) = parents()
+        b = create()
+        assert parents() == {first}
+        c = create()
+        assert len(parents()) == 2
+        os.kill(first, signal.SIGKILL)
+        time.sleep(0.4)
+        for closed in [a, b]:
+            call(closed + "/observe", {}, 422)
+        assert observe(c)["summary"]["title"] == "fixture"
+        d = create()
+        assert len(parents()) == 1 and observe(d)["summary"]["title"] == "fixture"
+        assert call(api)["count"] == 2
+        call(d + "/close", dict(hibernate=False))
+        call(c + "/close", dict(hibernate=False))
+        assert not parents()
+        results.update(survived=True, reallocated=True)
+        return
     if stage == "tokens":
         subprocess.run(
             [sys.executable, "tests/turn_cost.py", str(port), "50"],
@@ -159,7 +225,7 @@ def test():
             check=True,
         )
         return
-    if stage in ("failure", "churn", "soak", "turns", "multi", "waits"):
+    if stage in ("failure", "context", "churn", "soak", "turns", "multi", "waits"):
         import statistics
 
         def counters():
@@ -261,6 +327,63 @@ def test():
         s = create()
         observe(s)
         results["initial"] = usage()
+        if stage == "context":
+            sessions = [s]
+            for i in range(2, 9):
+                sessions.append(create())
+                assert len(observe(sessions[-1])["summary"]["tabs"]) == 1
+                if i in (2, 4, 8):
+                    results[i] = usage()
+            assert len(list((pathlib.Path(data) / "contexts").glob("ses_ctx_*"))) == 2
+            for a in sessions[::2]:
+                call(
+                    a + "/act",
+                    dict(
+                        action="click",
+                        target=target(observe(a), "button"),
+                        duration_ms=0,
+                    ),
+                )
+            for i, a in enumerate(sessions):
+                call(a + "/navigate", dict(url=origin + "/verify"))
+                assert observe(a)["summary"]["title"] == (
+                    "fixture" if i % 2 else "restored"
+                )
+            a, b = sessions[:2]
+            other = call(b + "/observe", dict(mode="tabs"))["activeTabId"]
+            call(a + "/act", dict(action="open_tab", tab_url=origin + "/new"))
+            tabs = call(a + "/observe", dict(mode="tabs"))
+            assert len(tabs["tabs"]) == 2 and len(observe(b)["summary"]["tabs"]) == 1
+            assert observe(a)["summary"]["title"] == "restored"
+            call(a + "/act", dict(action="switch_tab", tab_id=other), 422)
+            call(a + "/act", dict(action="close_tab", tab_id=other), 422)
+            call(a + "/act", dict(action="close_tab", tab_id=tabs["activeTabId"]))
+            assert len(observe(a)["summary"]["tabs"]) == 1
+            call(a + "/files", dict(op="list"), 422)
+            call(a + "/profile", dict(action="save"), 422)
+            call(a + "/close", dict(hibernate=True), 422)
+            results["storage_isolation"] = results["foreign_tab_rejected"] = True
+            for a in sessions[:-1]:
+                call(a + "/close", dict(hibernate=False))
+            assert observe(sessions[-1])["summary"]["title"] == "fixture"
+            call(sessions[-1] + "/close", dict(hibernate=False))
+            results["after"] = usage()
+            assert not results["after"][2]
+            assert not list((pathlib.Path(data) / "contexts").glob("ses_ctx_*"))
+            untrusted = call(api, dict(isolation_mode="context"), 201)["session"]
+            limited = api + "/" + untrusted["sessionId"]
+            allowed = create()
+            call(limited + "/navigate", dict(url=origin), 403)
+            call(
+                limited + "/network-policy/authorize",
+                dict(host="127.0.0.1", mode="once"),
+            )
+            call(limited + "/navigate", dict(url=origin))
+            assert observe(allowed)["summary"]["title"] == "fixture"
+            for item in (limited, allowed):
+                call(item + "/close", dict(hibernate=False))
+            results["policy_isolation"] = True
+            return
         if stage == "multi":
             for i in range(2, 9):
                 observe(create())
@@ -341,7 +464,10 @@ def test():
             else:
                 raise AssertionError("static tail missing")
             results["frames_through_tail"] = received
-            while time.monotonic() - passive_start < 50 and call("/healthz")["runningSessions"]:
+            while (
+                time.monotonic() - passive_start < 50
+                and call("/healthz")["runningSessions"]
+            ):
                 time.sleep(0.5)
             assert call(api)["sessions"][0]["state"] == "HIBERNATED"
             results["passive_idle_s"] = round(time.monotonic() - passive_start, 1)
@@ -357,6 +483,15 @@ def test():
         )
         assert not r["succeeded"] and "FOCUS_CHANGED" in r["steps"][0]["error"], r
         assert "fixture" not in json.dumps(observe(s))
+        page = b"""<title>ready</title><button onmouseenter="this.after(this.cloneNode(true))" onclick="document.title='wrong'">choice</button><input>"""
+        call(s + "/navigate", dict(url=origin + "/hover"))
+        item = target(observe(s), "button")
+        batch = call(
+            s + "/act-batch",
+            dict(steps=[dict(action="click", target=item, duration_ms=0)]),
+        )
+        assert not batch["succeeded"] and observe(s)["summary"]["title"] == "ready"
+        results["hover_ambiguous"] = True
         return
     if stage == "region":
         page = b'<section id="box"><button>test</button></section><input aria-label=editor>'
@@ -577,7 +712,22 @@ def test():
         def concurrent_op(**params):
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 task = pool.submit(call, a + "/profile", params)
-                time.sleep(0.1)
+                # Synchronize on Chromium shutdown or relaunch instead of
+                # assuming a fast checkpoint always takes at least 100 ms.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if task.done():
+                        task.result()
+                        raise AssertionError("missed profile transition")
+                    if any(
+                        item["profileId"] == profile
+                        and item["state"] in ("HIBERNATED", "RESTORING")
+                        for item in call(api)["sessions"]
+                    ):
+                        break
+                    time.sleep(0.005)
+                else:
+                    raise AssertionError("profile transition timeout")
                 observe(b)
                 assert not task.done()
                 return task.result()
@@ -852,7 +1002,7 @@ with tempfile.TemporaryDirectory() as data:
         ),
         LITE_BIND_ADDR=addr,
         LITE_PORT=str(port),
-        LITE_MAX_SESSIONS="8" if stage == "multi" else "2",
+        LITE_MAX_SESSIONS="8" if stage in ("multi", "context") else "2",
         LITE_WARM_POOL_SIZE="0",
         LITE_IDLE_TIMEOUT_SECONDS="30",
     )
@@ -865,6 +1015,9 @@ with tempfile.TemporaryDirectory() as data:
     ):
         env["LITE_SHELL_RESTORE_ORIGINS"] = origin
         results["shell_restore"] = "allowlisted GET"
+    if stage in ("context", "context_crash", "context_idle"):
+        env["LITE_CONTEXTS_PER_BROWSER"] = "4" if stage == "context" else "2"
+        env["LITE_MAX_SESSIONS"] = "8"
     if stage == "warm":
         env["LITE_WARM_POOL_SIZE"] = "1"
     if stage == "profile":
