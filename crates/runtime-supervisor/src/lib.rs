@@ -171,6 +171,9 @@ pub trait RuntimeSupervisor: Send + Sync {
 }
 
 struct RunningRuntime {
+    // sysinfo keeps every sampled PID unless explicitly removed. Tie CPU
+    // delta history to this browser generation, including crash removal.
+    metric_system: Arc<Mutex<sysinfo::System>>,
     last_probe: Option<std::time::Instant>,
     handle: RuntimeHandle,
     child: Child,
@@ -241,7 +244,6 @@ pub struct ChromiumRuntimeSupervisor {
     generations: Arc<Mutex<HashMap<String, u64>>>,
     desktop: Option<DesktopRuntimeConfig>,
     cgroup_v2: Option<CgroupV2Config>,
-    metric_system: Arc<Mutex<sysinfo::System>>,
 }
 
 impl ChromiumRuntimeSupervisor {
@@ -264,7 +266,6 @@ impl ChromiumRuntimeSupervisor {
             generations: Arc::new(Mutex::new(HashMap::new())),
             desktop: None,
             cgroup_v2: None,
-            metric_system: Arc::new(Mutex::new(sysinfo::System::new())),
         }
     }
 
@@ -1028,12 +1029,13 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                 return Err(error.context("Chromium started but CDP did not become ready"));
             }
         };
+        let metric_system = Arc::new(Mutex::new(sysinfo::System::new()));
         let handle = RuntimeHandle {
             session_id: spec.session_id.clone(),
             pid,
             process_started_at: {
                 let process_id = sysinfo::Pid::from_u32(pid);
-                let mut system = self.metric_system.lock().await;
+                let mut system = metric_system.lock().await;
                 system.refresh_processes_specifics(
                     sysinfo::ProcessesToUpdate::Some(&[process_id]),
                     false,
@@ -1052,6 +1054,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
         self.runtimes.lock().await.insert(
             spec.session_id.clone(),
             RunningRuntime {
+                metric_system,
                 last_probe: None,
                 handle: handle.clone(),
                 child,
@@ -1262,7 +1265,7 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
     }
 
     async fn metrics(&self, session_id: &str) -> anyhow::Result<RuntimeMetrics> {
-        let (pid, cgroup, cpu_limit_millis, media_encoder_slots) = {
+        let (pid, cgroup, cpu_limit_millis, media_encoder_slots, metric_system) = {
             let runtimes = self.runtimes.lock().await;
             let runtime = runtimes
                 .get(session_id)
@@ -1272,10 +1275,11 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                 runtime.cgroup.clone(),
                 runtime.resource_limits.cpu_millis,
                 runtime.resource_limits.media_encoder_slots,
+                runtime.metric_system.clone(),
             )
         };
         let process_id = sysinfo::Pid::from_u32(pid);
-        let mut system = self.metric_system.lock().await;
+        let mut system = metric_system.lock().await;
         system.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[process_id]),
             false,
