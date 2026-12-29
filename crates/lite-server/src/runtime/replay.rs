@@ -34,7 +34,9 @@ impl<T: Serialize> Keyed<T> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)),
             "IDEMPOTENCY_KEY_INVALID"
         );
-        rt.require_owned_session(caller, id)?;
+        if op != "create" {
+            rt.require_owned_session(caller, id)?;
+        }
         let scope = hash_token(&serde_json::to_string(&(&caller.token_id, id, key))?);
         let digest = hash_token(&serde_json::to_string(&(op, &self.request))?);
         let sealed = rt.vault.encrypt("action-v1", &scope, "request", &digest)?;
@@ -61,4 +63,30 @@ impl<T: Serialize> Keyed<T> {
         }
         Ok(result)
     }
+}
+
+// Finish creation even if the transport disappears. Keyed clients can recover
+// a successful result; unkeyed, undelivered allocations are retired.
+pub(crate) async fn create(
+    rt: Arc<LiteRuntime>,
+    caller: AgentTokenRecord,
+    request: Keyed<CreateSessionParams>,
+) -> Result<Value> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let recoverable = request.idempotency_key.is_some();
+        let result = request
+            .run(&rt, &caller, "", "create", |params| {
+                rt.create_session(&caller, params)
+            })
+            .await;
+        if let Err(Ok(v)) = tx.send(result) {
+            if let Some(id) = v["session"]["sessionId"].as_str().filter(|_| !recoverable) {
+                let _ = rt
+                    .close_session(&caller, id, CloseSessionParams { hibernate: false })
+                    .await;
+            }
+        }
+    });
+    rx.await.context("CREATE_INTERRUPTED")?
 }

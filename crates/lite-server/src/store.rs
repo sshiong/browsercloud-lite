@@ -790,7 +790,7 @@ impl LiteStore {
             "SELECT COUNT(*) FROM browser_sessions
              WHERE ((owner_token_id != '' AND owner_token_id = ?1)
                     OR (owner_token_id = '' AND owner_agent_id = ?2))
-               AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')
+               AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING', 'CLEANUP_PENDING')
                AND (?3 IS NULL OR session_id != ?3)",
         )?;
         let count: i64 = stmt
@@ -811,7 +811,7 @@ impl LiteStore {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare_cached(
             "SELECT COUNT(*) FROM browser_sessions
-             WHERE state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')
+             WHERE state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING', 'CLEANUP_PENDING')
                AND (?1 IS NULL OR session_id != ?1)",
         )?;
         let count: i64 = stmt.query_row(params![exclude_session_id], |row| row.get(0))?;
@@ -904,7 +904,7 @@ impl LiteStore {
                          WHERE g.profile_id = s.profile_id AND g.grantee_agent_id = ?1 AND g.revoked_at IS NULL
                      )
                  ))
-                 OR (s.state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING') AND EXISTS (
+                 OR (s.state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING', 'CLEANUP_PENDING') AND EXISTS (
                      SELECT 1 FROM profile_grants g
                      WHERE g.profile_id = s.profile_id AND g.grantee_agent_id = ?1 AND g.revoked_at IS NULL
                  ))
@@ -930,7 +930,7 @@ impl LiteStore {
                     created_at, updated_at, last_activity_at
              FROM browser_sessions
              WHERE profile_id = ?1
-               AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING')
+               AND state IN ('CREATING', 'RUNNING', 'IDLE', 'RESTORING', 'CLEANUP_PENDING')
                AND (?2 IS NULL OR session_id != ?2)
              ORDER BY updated_at DESC
              LIMIT 1",

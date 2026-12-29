@@ -114,7 +114,7 @@ impl Default for LiteConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct CreateSessionParams {
     pub name: Option<String>,
@@ -829,16 +829,21 @@ impl LiteRuntime {
         if params.start {
             let sess_lock = self.session_lock(&session_id).await;
             let _sess_guard = sess_lock.lock().await;
-            if let Err(error) = self.ensure_running_locked(&record).await {
-                let _ = self.store.update_session_state(&session_id, "FAILED", None);
+            let init: Result<()> = async {
+                self.ensure_running_locked(&record).await?;
+                if let (Some(w), Some(h)) = (params.viewport_width, params.viewport_height) {
+                    let _ = self.collector.resize_viewport(&session_id, w, h).await;
+                }
+                if let Some(url) = start_url.as_deref() {
+                    self.collector.navigate(&session_id, url).await?;
+                    let _ = self.refresh_state(&session_id).await;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = init {
+                self.retire_failed_create(&session_id).await?;
                 return Err(error);
-            }
-            if let (Some(w), Some(h)) = (params.viewport_width, params.viewport_height) {
-                let _ = self.collector.resize_viewport(&session_id, w, h).await;
-            }
-            if let Some(url) = start_url.as_deref() {
-                self.collector.navigate(&session_id, url).await?;
-                let _ = self.refresh_state(&session_id).await;
             }
         }
 
@@ -857,6 +862,22 @@ impl LiteRuntime {
             "session": updated,
             "backpressure": self.backpressure_snapshot().await,
         }))
+    }
+
+    async fn retire_failed_create(&self, id: &str) -> Result<()> {
+        let _ = self.store.update_session_state(id, "CLEANUP_PENDING", None);
+        self.stop_live_session(id).await?;
+        self.collector.forget_session(id).await;
+        self.remove_session_cache(id).await?;
+        self.store.update_session_state(id, "CLOSED", None)
+    }
+
+    async fn remove_session_cache(&self, id: &str) -> Result<()> {
+        validate_identifier(id, "ses_")?;
+        match tokio::fs::remove_dir_all(self.config.data_dir.join("cache").join(id)).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     pub async fn list_sessions(
@@ -895,6 +916,9 @@ impl LiteRuntime {
             None
         };
         self.stop_live_session(session_id).await?;
+        if !params.hibernate {
+            let _ = self.remove_session_cache(session_id).await;
+        }
         let next_state = if params.hibernate {
             "HIBERNATED"
         } else {
@@ -993,6 +1017,13 @@ impl LiteRuntime {
         if let Ok(running) = self.store.list_running_sessions() {
             let now = Utc::now();
             for session in running {
+                if session.state == "CLEANUP_PENDING" {
+                    let lock = self.session_lock(&session.session_id).await;
+                    if let Ok(_guard) = lock.try_lock() {
+                        let _ = self.retire_failed_create(&session.session_id).await;
+                    }
+                    continue;
+                }
                 if self.has_in_flight_ops(&session.session_id) {
                     let _ = self.store.touch_session_activity(&session.session_id, None);
                     continue;
@@ -1074,7 +1105,10 @@ impl LiteRuntime {
             .store
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("SESSION_NOT_FOUND"))?;
-        ensure!(record.state != "CLOSED", "SESSION_CLOSED");
+        ensure!(
+            !matches!(record.state.as_str(), "CLOSED" | "CLEANUP_PENDING"),
+            "SESSION_CLOSED"
+        );
         if caller.has_scope("admin") {
             return Ok(record);
         }
@@ -1155,7 +1189,7 @@ impl LiteRuntime {
         ensure!(
             self.store
                 .get_session(&record.session_id)?
-                .is_some_and(|s| s.state != "CLOSED"),
+                .is_some_and(|s| !matches!(s.state.as_str(), "CLOSED" | "CLEANUP_PENDING")),
             "SESSION_CLOSED"
         );
         let existing_key = self

@@ -31,6 +31,9 @@ class Handler(http.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/drop":
+            self.close_connection=True
+            return
         if self.path == "/large":
             self.send_response(200)
             self.send_header("Content-Disposition", "attachment; filename=large.bin")
@@ -85,7 +88,7 @@ def call(path, data=None, status=200, auth=None, method=None):
         method=method,
     )
     try:
-        r = opener.open(req, timeout=60)
+        r = opener.open(req, timeout=320 if stage=="waits" else 60)
     except urllib.error.HTTPError as e:
         r = e
     raw = r.read()
@@ -148,6 +151,64 @@ def test():
         except OSError:
             time.sleep(0.05)
     assert results["health"] == "UP"
+    if stage in ('failure','churn','soak','turns','multi','waits'):
+        import statistics
+        def usage():
+            rows=subprocess.check_output(['ps','-axo','pid=,ppid=,rss=,%cpu='],text=True)
+            tree={int(a):(int(b),int(c),float(d)) for a,b,c,d in (r.split() for r in rows.splitlines())}
+            ids={p.pid}
+            while more:={k for k,v in tree.items() if v[0] in ids}-ids:
+                ids.update(more)
+            ids.remove(p.pid)
+            return [tree[p.pid][1],tree[p.pid][2],len(ids),sum(tree[i][1] for i in ids),sum(tree[i][2] for i in ids)]
+        if stage=='failure':
+            for i in range(int(os.getenv('COUNT',100))):
+                call(api,dict(start_url=origin+'/drop',allowed_private_hosts=['127.0.0.1']),422)
+                assert call(api)['count']==0
+            results['failures']=i+1
+            results['after']=usage()
+            assert results['after'][2]==0
+            req=dict(idempotency_key='create1',start_url=origin,allowed_private_hosts=['127.0.0.1'])
+            r=call(api,req,201)
+            assert call(api,req,201)==r
+            call(api,dict(req,name='different'),409)
+            observe(api+'/'+r['session']['sessionId'])
+            return
+        if stage=='churn':
+            for i in range(int(os.getenv('COUNT',500))):
+                s=create()
+                call(s+'/close',{'hibernate':False})
+                if (i+1)%50==0:results[i+1]=usage()
+            assert call(api)['count']==0 and usage()[2]==0
+            results['create_ms']=statistics.median(results['create_ms'])
+            return
+        s=create()
+        observe(s)
+        results['initial']=usage()
+        if stage=='multi':
+            for i in range(2,9):
+                observe(create())
+                if i in (2,4,8):results[i]=usage()
+        elif stage=='turns':
+            ms=[]
+            for _ in range(100):
+                t=time.monotonic()
+                call(s+'/turn',{})
+                ms.append(1000*(time.monotonic()-t))
+            results['ms']=[round(sorted(ms)[i],2) for i in (49,94,98)]
+        elif stage=='soak':
+            for i in range(31):
+                time.sleep(60)
+                results[i]=usage()
+                assert call('/healthz')['status']=='UP'
+            observe(s)
+        else:
+            for seconds in (30,60,300):
+                t=time.monotonic()
+                call(s+'/wait',dict(mode='app_condition',title_contains='never-here',timeout_ms=seconds*1000))
+                results[seconds]=round(time.monotonic()-t,2)
+        results['after']=usage()
+        return
     if stage == "dense":
         import statistics
         global page
@@ -577,7 +638,7 @@ with tempfile.TemporaryDirectory() as data:
         ),
         LITE_BIND_ADDR=addr,
         LITE_PORT=str(port),
-        LITE_MAX_SESSIONS="2",
+        LITE_MAX_SESSIONS="8" if stage=="multi" else "2",
         LITE_WARM_POOL_SIZE="0",
         LITE_IDLE_TIMEOUT_SECONDS="30",
     )

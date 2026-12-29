@@ -105,7 +105,7 @@ fn rpc_error(id: Option<Value>, code: i64, message: &str) -> Value {
 }
 
 async fn dispatch_mcp_tool(
-    rt: &LiteRuntime,
+    rt: &Arc<LiteRuntime>,
     caller: &AgentTokenRecord,
     name: &str,
     args: Value,
@@ -128,8 +128,10 @@ async fn dispatch_mcp_tool(
 
     match name {
         "browser_create" => {
-            let params: CreateSessionParams = serde_json::from_value(args)?;
-            Ok(json_text(rt.create_session(caller, params).await?))
+            let params: Keyed<CreateSessionParams> = serde_json::from_value(args)?;
+            Ok(json_text(
+                crate::runtime::replay::create(rt.clone(), caller.clone(), params).await?,
+            ))
         }
         "browser_list" => {
             let include_closed = args

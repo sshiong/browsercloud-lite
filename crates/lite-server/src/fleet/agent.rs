@@ -208,6 +208,9 @@ impl Fleet {
         Ok(())
     }
     async fn place(&self, mut args: Value) -> Api {
+        if args.get("idempotency_key").is_some() {
+            return Err(err(StatusCode::BAD_REQUEST, "FLEET_CREATE_KEY_UNSUPPORTED"));
+        }
         let invalid = || err(StatusCode::BAD_REQUEST, "PLACEMENT_INVALID");
         let obj = args.as_object_mut().ok_or_else(invalid)?;
         if obj.contains_key("proxy_url")
@@ -287,8 +290,15 @@ impl Fleet {
                 .as_str()
                 .ok_or_else(|| failure("INVALID_NODE_REPLY"))?
                 .to_owned();
-            self.pin(&id, p, None)
-                .map_err(|_| failure("ROUTE_SAVE_FAILED"))?;
+            if self.pin(&id, p, None).is_err() {
+                let _ = p
+                    .post(&format!("{ROOT}/{id}/close"))
+                    .json(&json!({"hibernate":false}))
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await;
+                return Err(failure("ROUTE_SAVE_FAILED"));
+            }
             drop(reservation);
             if !v.is_object() {
                 return Err(failure("INVALID_NODE_REPLY"));
@@ -303,8 +313,13 @@ impl Fleet {
                         }
                     }
                     Err((status, Json(e))) => {
-                        v["error"] = e["error"].clone();
-                        return Err((status, Json(v)));
+                        let cleanup = self.forward(&id, "close", json!({"hibernate":false})).await;
+                        return Err((
+                            status,
+                            Json(
+                                json!({"error":e["error"],"sessionId":id,"cleanupPending":cleanup.is_err(),"sessionPreserved":cleanup.is_err()}),
+                            ),
+                        ));
                     }
                 }
             }
