@@ -112,7 +112,14 @@ pub struct StoredCredential {
     pub ciphertext_b64: String,
 }
 
+#[derive(Default)]
+struct Activity {
+    written: Option<std::time::Instant>,
+    url: Option<String>,
+    pending: Option<chrono::DateTime<Utc>>,
+}
 pub struct LiteStore {
+    activity: Mutex<HashMap<String, Activity>>,
     conn: Mutex<Connection>,
     token_cache: RwLock<HashMap<String, AgentTokenRecord>>,
 }
@@ -318,6 +325,7 @@ impl LiteStore {
         Self::backfill_legacy_profiles_and_grants(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            activity: Mutex::default(),
             token_cache: RwLock::new(HashMap::new()),
         })
     }
@@ -1093,7 +1101,7 @@ impl LiteStore {
             "SELECT session_id, owner_agent_id, owner_token_id, display_name, profile_id, state, proxy_url,
                     current_url, isolation_mode, allowed_private_hosts_json, idle_timeout_seconds,
                     created_at, updated_at, last_activity_at
-             FROM browser_sessions WHERE state IN ('RUNNING', 'IDLE')",
+             FROM browser_sessions WHERE state IN ('RUNNING', 'IDLE', 'CLEANUP_PENDING')",
         )?;
         let rows = stmt
             .query_map([], Self::map_session)?
@@ -1120,6 +1128,8 @@ impl LiteStore {
         state: &str,
         current_url: Option<&str>,
     ) -> Result<()> {
+        let mut activity = self.activity.lock().unwrap();
+        activity.remove(session_id);
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare_cached(
@@ -1131,19 +1141,55 @@ impl LiteStore {
         Ok(())
     }
 
+    pub(crate) fn mark_activity(&self, id: &str) {
+        if let Ok(mut map) = self.activity.lock() {
+            map.entry(id.to_owned()).or_default().pending = Some(Utc::now());
+        }
+    }
+    pub(crate) fn has_pending(&self, id: &str) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|a| a.pending.is_some())
+    }
+    pub(crate) fn flush_activity(&self) -> Result<()> {
+        let mut map = self.activity.lock().unwrap();
+        if map.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for (id, a) in map.iter() {
+            if let Some(t) = a.pending {
+                tx.prepare_cached("UPDATE browser_sessions SET updated_at=?1,last_activity_at=?1 WHERE session_id=?2 AND state IN ('RUNNING','IDLE') AND last_activity_at<?1")?.execute(params![t.to_rfc3339(),id])?;
+            }
+        }
+        tx.commit()?;
+        map.clear();
+        Ok(())
+    }
+
     pub fn touch_session_activity(
         &self,
         session_id: &str,
         current_url: Option<&str>,
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = conn.prepare_cached(
-            "UPDATE browser_sessions
-             SET current_url = COALESCE(?1, current_url), updated_at = ?2, last_activity_at = ?2
-             WHERE session_id = ?3",
-        )?;
-        stmt.execute(params![current_url, now, session_id])?;
+        let mut map = self.activity.lock().unwrap();
+        let a = map.entry(session_id.to_owned()).or_default();
+        let changed = current_url.filter(|u| Some(*u) != a.url.as_deref());
+        let now = Utc::now();
+        if changed.is_none() && a.written.is_some_and(|t| t.elapsed().as_secs() < 5) {
+            a.pending = Some(now);
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.prepare_cached("UPDATE browser_sessions SET current_url=COALESCE(?1,current_url),updated_at=?2,last_activity_at=?2 WHERE session_id=?3")?.execute(params![changed,now.to_rfc3339(),session_id])?;
+        if let Some(u) = changed {
+            a.url = Some(u.to_owned())
+        }
+        a.written = Some(std::time::Instant::now());
+        a.pending = None;
         Ok(())
     }
 
@@ -1308,8 +1354,8 @@ impl LiteStore {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let deleted = conn.execute(
             "DELETE FROM audit_events
-             WHERE event_id NOT IN (
-                 SELECT event_id FROM audit_events ORDER BY event_id DESC LIMIT ?1
+             WHERE event_id <= (
+                 SELECT event_id FROM audit_events ORDER BY event_id DESC LIMIT 1 OFFSET ?1
              )",
             params![keep_latest as i64],
         )?;

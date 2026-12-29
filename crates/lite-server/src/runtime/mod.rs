@@ -63,23 +63,14 @@ pub(crate) struct ActiveOpGuard {
 
 impl Drop for ActiveOpGuard {
     fn drop(&mut self) {
-        let became_idle = if let Ok(mut map) = self.in_flight.lock() {
+        if let Ok(mut map) = self.in_flight.lock() {
             if let Some(count) = map.get_mut(&self.session_id) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
+                    self.store.mark_activity(&self.session_id);
                     map.remove(&self.session_id);
-                    true
-                } else {
-                    false
                 }
-            } else {
-                false
             }
-        } else {
-            false
-        };
-        if became_idle {
-            let _ = self.store.touch_session_activity(&self.session_id, None);
         }
     }
 }
@@ -1000,6 +991,13 @@ impl LiteRuntime {
     /// waits/actions/CDP proxy), prunes idle locks & old audit rows, and refreshes host
     /// backpressure.
     pub async fn maintenance_tick(&self) {
+        let store = self.store.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || store.flush_activity()).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("activity flush failed");
+        }
         let pressured = !self.sample_pressure().await.accepts_new_sessions;
         if pressured || self.warm_demand.lock().unwrap().elapsed() >= Duration::from_secs(300) {
             let _transition = self.warm_transition.lock().await;
@@ -1052,13 +1050,23 @@ impl LiteRuntime {
             let now = Utc::now();
             for session in running {
                 if session.state == "CLEANUP_PENDING" {
+                    let profile = self.profile_lock(&session.profile_id).await;
+                    let Ok(_profile) = profile.try_lock() else {
+                        continue;
+                    };
                     let lock = self.session_lock(&session.session_id).await;
                     if let Ok(_guard) = lock.try_lock() {
+                        if !matches!(self.store.get_session(&session.session_id), Ok(Some(s)) if s.state=="CLEANUP_PENDING")
+                        {
+                            continue;
+                        }
                         let _ = self.retire_failed_create(&session.session_id).await;
                     }
                     continue;
                 }
-                if self.has_in_flight_ops(&session.session_id) {
+                if self.has_in_flight_ops(&session.session_id)
+                    || self.store.has_pending(&session.session_id)
+                {
                     let _ = self.store.touch_session_activity(&session.session_id, None);
                     continue;
                 }
@@ -1081,7 +1089,9 @@ impl LiteRuntime {
                 let Ok(_sess_guard) = sess_lock.try_lock() else {
                     continue;
                 };
-                if self.has_in_flight_ops(&session.session_id) {
+                if self.has_in_flight_ops(&session.session_id)
+                    || self.store.has_pending(&session.session_id)
+                {
                     let _ = self.store.touch_session_activity(&session.session_id, None);
                     continue;
                 }
@@ -1735,6 +1745,7 @@ mod quota_and_save_tests {
 
         // Once the operation completes and the session is genuinely idle past timeout, hibernate works.
         drop(guard);
+        store.flush_activity().unwrap();
         {
             let conn = rusqlite::Connection::open(dir.join("lite.sqlite3")).unwrap();
             let old_ts = (Utc::now() - chrono::Duration::seconds(120)).to_rfc3339();
