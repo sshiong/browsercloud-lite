@@ -518,6 +518,12 @@ def run(c, report):
     c.wait(new, "continued")
     c.procs["B"].send_signal(signal.SIGSTOP)
     try:
+        began = time.monotonic()
+        fast = c.mcp("create", tags=["web"])
+        elapsed = round(1000*(time.monotonic()-began))
+        assert fast["node"]=="C" and fast["skipped"]==[dict(node="B",reason="PROBE_WINDOW_ELAPSED")], fast.get("skipped")
+        report["fast_window_ms"]=elapsed
+        c.call(f"{API}/{fast['session']['sessionId']}/close", {"hibernate":False})
         retry = c.mcp("create", tags=["web"], prefer_node="B")
         assert retry["node"] == "C" and retry["skipped"] == [
             dict(node="B", reason="TIMEOUT")

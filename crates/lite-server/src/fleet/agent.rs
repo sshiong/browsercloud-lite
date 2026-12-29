@@ -17,7 +17,9 @@ use tokio_tungstenite::{
 };
 
 const ROOT: &str = "/api/v1/lite/sessions";
+type ProbeResult = std::result::Result<(u32, u128), &'static str>;
 struct Peer {
+    recent: tokio::sync::Mutex<Option<(Instant, ProbeResult)>>,
     config: Node,
     client: Client,
     token: String,
@@ -56,6 +58,22 @@ impl Peer {
     }
     fn post(&self, path: &str) -> RequestBuilder {
         self.client.post(self.url(path)).bearer_auth(&self.token)
+    }
+    // Only allocation hints are cached. Migration always requires a fresh
+    // identity and policy check before the source can be stopped.
+    async fn placement_hint(&self, deadline: Duration, allow_cooldown: bool) -> ProbeResult {
+        let mut cached = self.recent.lock().await;
+        if let Some((at, result)) = *cached {
+            if at.elapsed() < Duration::from_secs(1) && (result.is_ok() || allow_cooldown) {
+                return result;
+            }
+        }
+        let result = self.status(deadline).await;
+        *cached = match result {
+            Ok(_) | Err("CONNECT_OR_TLS_FAILED" | "TIMEOUT") => Some((Instant::now(), result)),
+            _ => None,
+        };
+        result
     }
     async fn status(&self, deadline: Duration) -> std::result::Result<(u32, u128), &'static str> {
         let t = Instant::now();
@@ -110,6 +128,7 @@ pub(super) fn router(config: Config, data: &std::path::Path) -> Result<Router> {
             .build()?;
         let near = !node.automation_only && node.endpoint.region == config.agent.region;
         peers.push(Peer {
+            recent: Default::default(),
             token: node.endpoint.token()?,
             config: node,
             near,
@@ -235,95 +254,126 @@ impl Fleet {
             .peers
             .iter()
             .filter(|p| (!interactive || p.near) && tags.iter().all(|t| p.config.tags.contains(t)));
-        let probes =
-            join_all(selected.map(|p| async move { (p, p.status(self.probe).await) })).await;
+        let mut remaining = selected
+            .clone()
+            .map(|p| p.name())
+            .collect::<std::collections::BTreeSet<_>>();
+        let cooldown = remaining.len() > 1;
+        let mut probes = selected
+            .map(|p| async move { (p, p.placement_hint(self.probe, cooldown).await) })
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
         let mut skipped = Vec::new();
-        let mut candidates = Vec::new();
-        for (p, probe) in probes {
-            match probe {
-                Err(code) => skipped.push(json!({"node":p.name(),"reason":code})),
-                Ok((free, rtt)) => {
-                    let avail = free.saturating_sub(p.pending.load(Ordering::SeqCst));
-                    candidates.push((p, free, avail, rtt));
+        while !probes.is_empty() {
+            let mut candidates = Vec::new();
+            let mut cutoff = None;
+            loop {
+                let next = if let Some(until) = cutoff {
+                    match tokio::time::timeout_at(until, probes.next()).await {
+                        Ok(v) => v,
+                        Err(_) => break,
+                    }
+                } else {
+                    probes.next().await
+                };
+                let Some((p, probe)) = next else { break };
+                remaining.remove(p.name());
+                match probe {
+                    Err(code) => skipped.push(json!({"node":p.name(),"reason":code})),
+                    Ok((free, rtt)) => {
+                        let avail = free.saturating_sub(p.pending.load(Ordering::SeqCst));
+                        if avail > 0 && preferred.is_none() && cutoff.is_none() {
+                            cutoff = Some(tokio::time::Instant::now() + Duration::from_millis(35));
+                        }
+                        candidates.push((p, free, avail, rtt));
+                    }
                 }
             }
-        }
-        candidates.sort_by_key(|(p, _, avail, rtt)| {
-            (
-                preferred.as_deref() != Some(p.name()),
-                if interactive { *rtt } else { 0 },
-                std::cmp::Reverse(*avail),
-            )
-        });
-        for (p, free, _, _) in candidates {
-            if p.pending
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                    (n < free).then_some(n + 1)
-                })
-                .is_err()
-            {
-                skipped.push(json!({"node":p.name(),"reason":"CAPACITY_RESERVED"}));
-                continue;
-            }
-            let reservation = Reservation(&p.pending);
-            // Only allocate a fresh blank browser until we have durably pinned its identity.
-            args["proxy_url"] = json!(p.config.proxy_ref);
-            let mut v = match decode(p.post(ROOT).timeout(self.create).json(&args)).await {
-                Ok(v) => v,
-                Err((code, Json(v)))
-                    if code.is_server_error()
-                        || code == StatusCode::TOO_MANY_REQUESTS
-                        || code == StatusCode::UNPROCESSABLE_ENTITY =>
+            candidates.sort_by_key(|(p, _, avail, rtt)| {
+                (
+                    preferred.as_deref() != Some(p.name()),
+                    if interactive { *rtt } else { 0 },
+                    std::cmp::Reverse(*avail),
+                    *rtt,
+                )
+            });
+            for (p, free, _, _) in candidates {
+                if p.pending
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        (n < free).then_some(n + 1)
+                    })
+                    .is_err()
                 {
-                    let reason = match v["error"].as_str() {
-                        Some("TIMEOUT") => "ALLOCATE_TIMEOUT",
-                        Some("CONNECT_OR_TLS_FAILED") => "CONNECT_OR_TLS_FAILED",
-                        _ if code == StatusCode::TOO_MANY_REQUESTS => "CAPACITY_OR_PRESSURE",
-                        _ => "ALLOCATE_FAILED",
-                    };
-                    skipped.push(json!({"node":p.name(),"reason":reason}));
+                    skipped.push(json!({"node":p.name(),"reason":"CAPACITY_RESERVED"}));
                     continue;
                 }
-                Err(e) => return Err(e),
-            };
-            let id = v["session"]["sessionId"]
-                .as_str()
-                .ok_or_else(|| failure("INVALID_NODE_REPLY"))?
-                .to_owned();
-            if self.pin(&id, p, None).is_err() {
-                let _ = p
-                    .post(&format!("{ROOT}/{id}/close"))
-                    .json(&json!({"hibernate":false}))
-                    .timeout(Duration::from_secs(15))
-                    .send()
-                    .await;
-                return Err(failure("ROUTE_SAVE_FAILED"));
-            }
-            drop(reservation);
-            if !v.is_object() {
-                return Err(failure("INVALID_NODE_REPLY"));
-            }
-            v["node"] = json!(p.name());
-            v["skipped"] = json!(skipped);
-            if let Some(url) = &start {
-                match self.forward(&id, "navigate", json!({"url":url})).await {
-                    Ok(nav) => {
-                        if v.get("session").is_some_and(Value::is_object) {
-                            v["session"]["currentUrl"] = nav["url"].clone();
+                let reservation = Reservation(&p.pending);
+                // Only allocate a fresh blank browser until we have durably pinned its identity.
+                args["proxy_url"] = json!(p.config.proxy_ref);
+                let allocated = decode(p.post(ROOT).timeout(self.create).json(&args)).await;
+                *p.recent.lock().await = None;
+                let mut v = match allocated {
+                    Ok(v) => v,
+                    Err((code, Json(v)))
+                        if code.is_server_error()
+                            || code == StatusCode::TOO_MANY_REQUESTS
+                            || code == StatusCode::UNPROCESSABLE_ENTITY =>
+                    {
+                        let reason = match v["error"].as_str() {
+                            Some("TIMEOUT") => "ALLOCATE_TIMEOUT",
+                            Some("CONNECT_OR_TLS_FAILED") => "CONNECT_OR_TLS_FAILED",
+                            _ if code == StatusCode::TOO_MANY_REQUESTS => "CAPACITY_OR_PRESSURE",
+                            _ => "ALLOCATE_FAILED",
+                        };
+                        skipped.push(json!({"node":p.name(),"reason":reason}));
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let id = v["session"]["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| failure("INVALID_NODE_REPLY"))?
+                    .to_owned();
+                if self.pin(&id, p, None).is_err() {
+                    let _ = p
+                        .post(&format!("{ROOT}/{id}/close"))
+                        .json(&json!({"hibernate":false}))
+                        .timeout(Duration::from_secs(15))
+                        .send()
+                        .await;
+                    return Err(failure("ROUTE_SAVE_FAILED"));
+                }
+                drop(reservation);
+                if !v.is_object() {
+                    return Err(failure("INVALID_NODE_REPLY"));
+                }
+                v["node"] = json!(p.name());
+                skipped.extend(
+                    remaining
+                        .iter()
+                        .map(|n| json!({"node":n,"reason":"PROBE_WINDOW_ELAPSED"})),
+                );
+                v["skipped"] = json!(skipped);
+                if let Some(url) = &start {
+                    match self.forward(&id, "navigate", json!({"url":url})).await {
+                        Ok(nav) => {
+                            if v.get("session").is_some_and(Value::is_object) {
+                                v["session"]["currentUrl"] = nav["url"].clone();
+                            }
+                        }
+                        Err((status, Json(e))) => {
+                            let cleanup =
+                                self.forward(&id, "close", json!({"hibernate":false})).await;
+                            return Err((
+                                status,
+                                Json(
+                                    json!({"error":e["error"],"sessionId":id,"cleanupPending":cleanup.is_err(),"sessionPreserved":cleanup.is_err()}),
+                                ),
+                            ));
                         }
                     }
-                    Err((status, Json(e))) => {
-                        let cleanup = self.forward(&id, "close", json!({"hibernate":false})).await;
-                        return Err((
-                            status,
-                            Json(
-                                json!({"error":e["error"],"sessionId":id,"cleanupPending":cleanup.is_err(),"sessionPreserved":cleanup.is_err()}),
-                            ),
-                        ));
-                    }
                 }
+                return Ok(v);
             }
-            return Ok(v);
         }
         Err((
             StatusCode::SERVICE_UNAVAILABLE,
