@@ -24,7 +24,7 @@ struct Peer {
     client: Client,
     token: String,
     tls: Arc<rustls::ClientConfig>,
-    pending: AtomicU32,
+    pending: Arc<AtomicU32>,
     near: bool,
 }
 struct Fleet {
@@ -106,8 +106,8 @@ impl Peer {
         Ok((free, t.elapsed().as_micros()))
     }
 }
-struct Reservation<'a>(&'a AtomicU32);
-impl Drop for Reservation<'_> {
+struct Reservation(Arc<AtomicU32>);
+impl Drop for Reservation {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
@@ -134,7 +134,7 @@ pub(super) fn router(config: Config, data: &std::path::Path) -> Result<Router> {
             near,
             tls: Arc::new(tls),
             client,
-            pending: AtomicU32::new(0),
+            pending: Arc::default(),
         });
     }
     let db = Connection::open(data.join("placements.sqlite3"))?;
@@ -226,7 +226,27 @@ impl Fleet {
         tx.commit()?;
         Ok(())
     }
-    async fn place(&self, mut args: Value) -> Api {
+    async fn place(self: &Arc<Self>, args: Value) -> Api {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let fleet = self.clone();
+        tokio::spawn(async move {
+            let result = fleet.place_inner(args).await;
+            if let Err(Ok(created)) = tx.send(result) {
+                if let Some(id) = created["session"]["sessionId"].as_str() {
+                    if fleet
+                        .forward(id, "close", json!({"hibernate":false}))
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Undelivered fleet session cleanup failed");
+                    }
+                }
+            }
+        });
+        rx.await.map_err(|_| failure("PLACEMENT_INTERRUPTED"))?
+    }
+
+    async fn place_inner(self: &Arc<Self>, mut args: Value) -> Api {
         if args.get("idempotency_key").is_some() {
             return Err(err(StatusCode::BAD_REQUEST, "FLEET_CREATE_KEY_UNSUPPORTED"));
         }
@@ -306,10 +326,47 @@ impl Fleet {
                     skipped.push(json!({"node":p.name(),"reason":"CAPACITY_RESERVED"}));
                     continue;
                 }
-                let reservation = Reservation(&p.pending);
+                let reservation = Reservation(p.pending.clone());
                 // Only allocate a fresh blank browser until we have durably pinned its identity.
                 args["proxy_url"] = json!(p.config.proxy_ref);
-                let allocated = decode(p.post(ROOT).timeout(self.create).json(&args)).await;
+                // Keep receiving late allocations for a bounded grace period. No
+                // navigation is sent unless this node wins and its route commits.
+                let req = p
+                    .post(ROOT)
+                    .timeout(self.create + Duration::from_secs(30))
+                    .json(&args);
+                let mut pending = tokio::spawn(decode(req));
+                let allocated = match tokio::time::timeout(self.create, &mut pending).await {
+                    Ok(reply) => reply.map_err(|_| failure("PLACEMENT_INTERRUPTED"))?,
+                    Err(_) => {
+                        let fleet = self.clone();
+                        let name = p.name().to_owned();
+                        skipped.push(json!({"node":name,"reason":"ALLOCATE_TIMEOUT"}));
+                        *p.recent.lock().await = None;
+                        tokio::spawn(async move {
+                            let _reserved = reservation;
+                            let Ok(Ok(v)) = pending.await else { return };
+                            let Some(id) = v["session"]["sessionId"].as_str() else {
+                                return;
+                            };
+                            let Some(node) = fleet.find(&name) else {
+                                return;
+                            };
+                            if crate::security::validate_identifier(id, "ses_").is_err()
+                                || decode(
+                                    node.post(&format!("{ROOT}/{id}/close"))
+                                        .json(&json!({"hibernate":false}))
+                                        .timeout(Duration::from_secs(15)),
+                                )
+                                .await
+                                .is_err()
+                            {
+                                tracing::warn!("Late fleet allocation cleanup failed");
+                            }
+                        });
+                        continue;
+                    }
+                };
                 *p.recent.lock().await = None;
                 let mut v = match allocated {
                     Ok(v) => v,

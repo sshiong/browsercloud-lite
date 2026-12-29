@@ -222,7 +222,9 @@ import_private_hosts={json.dumps(self.policy)}
             self.env[n],
             LITE_FLEET_CONFIG=str(self.config),
             LITE_FLEET_ROLE=n,
-            CHROMIUM_PATH=BROWSER,
+            CHROMIUM_PATH=getattr(self, "slow_browser", BROWSER)
+            if n == "B"
+            else BROWSER,
             LITE_DATA_DIR=str(self.data / n),
         )
         if n == "A":
@@ -569,6 +571,38 @@ def run(c, report):
     report["no_plaintext_in_config_or_service_db"] = True
 
 
+def late_allocation(c, report):
+    # Pause only the new Chromium after B starts it. The node and TLS
+    # endpoint stay healthy, so the failure is after placement, not probing.
+    c.config.write_text(
+        c.config.read_text()
+        .replace("probe_ms=800", "probe_ms=800\ncreate_ms=800")
+        .replace("warm_pool=1", "warm_pool=0")
+    )
+    import shlex
+
+    wrapper = c.data / pathlib.Path(BROWSER).name
+    wrapper.write_text(
+        "#!/bin/sh\nsleep 2\nexec " + shlex.quote(str(BROWSER)) + ' "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    c.slow_browser = str(wrapper)
+    for name in "BCA":
+        c.launch(name)
+    result = c.call(API, dict(tags=["web"], prefer_node="B"), status=201)
+    assert result["node"] == "C" and result["skipped"] == [
+        dict(node="B", reason="ALLOCATE_TIMEOUT")
+    ], result.get("skipped")
+    assert c.call("/fleet/status", n="B")["running"] == 1
+    for _ in range(100):
+        if c.call("/fleet/status", n="B")["running"] == 0:
+            break
+        time.sleep(0.1)
+    assert c.call("/fleet/status", n="B")["running"] == 0
+    assert c.call(API, n="B")["count"] == 0
+    report["late_cleanup"] = True
+
+
 if __name__ == "__main__":
     assert os.geteuid() != 0
     with (
@@ -579,7 +613,7 @@ if __name__ == "__main__":
         report = {"build": os.getenv("BUILD", "release")}
         c = Cluster(pathlib.Path(d), site)
         try:
-            run(c, report)
+            (late_allocation if os.getenv("LATE_ALLOC") else run)(c, report)
             report["passed"] = True
         finally:
             for n in "ABC":
