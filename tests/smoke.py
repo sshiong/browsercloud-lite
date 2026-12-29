@@ -209,9 +209,23 @@ def test():
                 results[seconds]=round(time.monotonic()-t,2)
         results['after']=usage()
         return
+    global page
+    if stage == "region":
+        page=b'<section id="box"><button>test</button></section><input aria-label=editor>'
+        s=create()
+        before=observe(s)
+        reg=call(s+'/observe',dict(mode='region',query='#box',since_cursor=before['stateCursor']))
+        assert reg['mode']=='region',reg['mode']
+        assert call(s+'/observe',dict(mode='region',query='#box',since_cursor='expired'))['mode']=='tree'
+        page=b'<input aria-label=editor>'+b''.join(f'<button onclick="document.title=this.textContent">choice{i}</button>'.encode() for i in range(500))
+        call(s+'/navigate',dict(url=origin+'/dense'))
+        r=call(s+'/observe',dict(mode='deep_find',query='choice499',include_hidden=True))
+        assert len(r['targets'])==1
+        call(s+'/act',dict(action='click',target=r['targets'][0]['action_target']))
+        assert observe(s)['summary']['title']=='choice499'
+        return
     if stage == "dense":
         import statistics
-        global page
         for n in [50,200,500,1000,3000]:
             page=b'<input aria-label=editor>'+b''.join(f'<button>test{i}</button>'.encode() for i in range(n-1))
             s=create()

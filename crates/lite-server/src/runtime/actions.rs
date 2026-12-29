@@ -6,7 +6,7 @@ use super::{
 };
 use crate::security::{hex_encode, validate_navigation_url_with_policy};
 use crate::store::AgentTokenRecord;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use input_sandbox::{CdpDesktopInput, DesktopInput, InputKey};
 use ring::digest::{digest, SHA256};
@@ -102,7 +102,7 @@ impl LiteRuntime {
             );
         }
         match params.mode.as_str() {
-            "find" => {
+            "find" | "deep_find" => {
                 ensure!(
                     params
                         .query
@@ -126,13 +126,45 @@ impl LiteRuntime {
             }
             _ => {}
         }
-        let state = self.refresh_state(session_id).await?;
+        let state = match params.mode.as_str() {
+            "region" => {
+                use state_collector::BrowserStateCollector;
+                let root = params.query.as_deref().context("REGION_ROOT_REQUIRED")?;
+                let previous = self
+                    .live
+                    .lock()
+                    .await
+                    .get(session_id)
+                    .and_then(|s| s.last_states.last().cloned());
+                if let Some(base) = previous.filter(|s| {
+                    params.since_cursor.as_deref() == Some(&state_cursor(s))
+                        && s.targets.len() <= 40
+                        && matches!(s.quality, state_collector::StateQuality::Complete)
+                }) {
+                    if let Ok(partial) = Box::pin(self.collector.resync_region(session_id, root, &base)).await
+                    {
+                        return Ok(
+                            json!({"mode":"region","partial":true,"stateVersion":partial.state_version,"targetRevision":partial.target_revision,"summary":compact_tree_payload(&partial)}),
+                        );
+                    }
+                }
+                self.refresh_state(session_id).await?
+            }
+            "deep_find" => {
+                ensure!(
+                    params.query.as_ref().is_some_and(|s| !s.trim().is_empty()),
+                    "FIND_QUERY_REQUIRED"
+                );
+                state_collector::extended_scan(self.refresh_state(session_id)).await?
+            }
+            _ => self.refresh_state(session_id).await?,
+        };
         self.store
             .touch_session_activity(session_id, Some(&state.url))?;
         let cursor = state_cursor(&state);
 
         match params.mode.as_str() {
-            "find" => {
+            "find" | "deep_find" => {
                 let query = params
                     .query
                     .as_deref()
@@ -159,6 +191,18 @@ impl LiteRuntime {
                     .filter(|t| target_matches_query(t, &query))
                     .take(limit)
                     .collect();
+                if params.mode == "deep_find" {
+                    let mut items = serde_json::to_value(&matches)?;
+                    for item in items.as_array_mut().unwrap() {
+                        item["action_target"] = json!(format!(
+                            "deep:{}",
+                            item["element_id"].as_str().unwrap_or_default()
+                        ));
+                    }
+                    return Ok(
+                        json!({"mode":"deep_find","targets":items,"targetRevision":state.target_revision,"stateCursor":cursor}),
+                    );
+                }
                 Ok(json!({
                     "mode": "find",
                     "stateCursor": cursor,
@@ -751,10 +795,26 @@ impl LiteRuntime {
             ensure!(!rx.has_changed().unwrap_or(true), "CONTROL_CHANGED");
         }
         let cached = initial.and_then(|(s, ws)| ws.map(|w| (s, w)));
-        match timeout(
-            budget,
-            self.execute_single_step(caller, session_id, step, cached),
-        )
+        let deep = step
+            .target
+            .as_deref()
+            .is_some_and(|id| id.starts_with("deep:"));
+        let mut expanded;
+        let step = if deep {
+            expanded = step.clone();
+            expanded.target = step.target.as_ref().map(|s| s[5..].to_string());
+            &expanded
+        } else {
+            step
+        };
+        match timeout(budget, async {
+            let run = Box::pin(self.execute_single_step(caller, session_id, step, cached));
+            if deep {
+                state_collector::extended_scan(run).await
+            } else {
+                run.await
+            }
+        })
         .await
         {
             Ok(Ok(bound)) => Ok(bound),

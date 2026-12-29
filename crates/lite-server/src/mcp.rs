@@ -382,7 +382,7 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                 "required": ["session_id"],
                 "properties": {
                     "session_id": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["tree", "find", "inspect", "diff", "tabs"], "default": "tree" },
+                    "mode": { "type": "string", "enum": ["tree", "find", "inspect", "diff", "tabs","region","deep_find"], "default": "tree" },
                     "query": { "type": "string" },
                     "roles": { "type": "array", "items": { "type": "string" } },
                     "include_hidden": { "type": "boolean", "default": false },

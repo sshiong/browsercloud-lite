@@ -697,6 +697,12 @@ pub enum DropdownSelectionProbe {
     FallbackKeyboard,
 }
 
+tokio::task_local! {static EXTENDED_SCAN: ();}
+/// Explicit, bounded search. This scope includes revalidation after auto-scroll.
+pub async fn extended_scan<F: std::future::Future>(task: F) -> F::Output {
+    EXTENDED_SCAN.scope((), task).await
+}
+
 impl CdpStateCollector {
     pub fn new() -> Self {
         Self::default()
@@ -2233,6 +2239,7 @@ impl CdpStateCollector {
         let expression = concat!(r#"
             (() => {
               const requestedRoot = __REQUESTED_ROOT__;
+              const budget = __BUDGET__;
               const selector = [
                 'a[href]', 'button', 'input', 'select', 'textarea', 'summary', 'label[for]',
                 '[contenteditable]:not([contenteditable="false"])',
@@ -2484,7 +2491,7 @@ impl CdpStateCollector {
                 const elements = walkRoot.querySelectorAll('*');
                 for (let i = walkRoot.nodeType === 1 ? -1 : 0; i < elements.length; i++) {
                   const element = i < 0 ? walkRoot : elements[i];
-                  const isCandidate = candidates.length < 201 && interactiveCandidate(element);
+                  const isCandidate = candidates.length <= budget && interactiveCandidate(element);
                   const isContainer = !!element.shadowRoot || element.tagName === 'IFRAME';
                   if (!isCandidate && !isContainer) continue;
                   const path = `${prefix}${pathFor(element)}`;
@@ -2545,7 +2552,7 @@ impl CdpStateCollector {
               };
               walk(root);
               const targets = candidates
-                .slice(0, 200)
+                .slice(0, budget)
                 .map(({ element, path, frameId, offsetX, offsetY }) => {
                   const rect = element.getBoundingClientRect();
                   const visibility = visibilityFor(element, rect, offsetX, offsetY);
@@ -2612,7 +2619,7 @@ impl CdpStateCollector {
                 documentReadyState: document.readyState,
                 targets,
                 opaqueFrames: opaqueFrames.slice(0, 32),
-                truncated: candidates.length > 200,
+                truncated: candidates.length > budget,
                 rootPath: requestedRoot === null ? null : pathFor(root),
                 layoutSignature,
                 focusPath: activeElement && activeElement !== document.body
@@ -2621,7 +2628,7 @@ impl CdpStateCollector {
               };
             })()
         "#)
-        .replace("__REQUESTED_ROOT__", &requested_root);
+        .replace("__BUDGET__",if EXTENDED_SCAN.try_with(|_|()).is_ok() {"4096"}else{"200"}).replace("__REQUESTED_ROOT__", &requested_root);
         let request = serde_json::json!({
             "id": 1,
             "method": "Runtime.evaluate",
@@ -2640,7 +2647,13 @@ impl CdpStateCollector {
     ) -> anyhow::Result<EvaluatedPageState> {
         static FULL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let payload = if root_selector.is_none() {
-            FULL.get_or_init(|| Self::snapshot_request(None)).clone()
+            static EXTENDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let cache = if EXTENDED_SCAN.try_with(|_| ()).is_ok() {
+                &EXTENDED
+            } else {
+                &FULL
+            };
+            cache.get_or_init(|| Self::snapshot_request(None)).clone()
         } else {
             Self::snapshot_request(root_selector)
         };
@@ -4440,6 +4453,10 @@ impl CdpStateCollector {
                 }
             }
         };
+        anyhow::ensure!(
+            !page.truncated || EXTENDED_SCAN.try_with(|_| ()).is_err(),
+            "EXTENDED_SCAN_TRUNCATED"
+        );
         let network_observation = self.browser_safety_observation(session_id).await;
         if network_observation.fresh
             && page.document_ready_state == "complete"
