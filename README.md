@@ -1,5 +1,11 @@
 # BrowserCloud Lite
 
+[优化报告、回归数据及低资源配置](docs/optimization.md) · [观看与接管](docs/remote.md)
+
+单机创建支持可选 `idempotency_key`，重试时保持调用身份、键和参数相同。多节点调度入口不支持创建回放。压力拒绝时退避重试，不自动重发结果不明的点击或输入。当前每会话独立进程，申请未实现的 BrowserContext 隔离会报错。
+
+大页面可用 `POST /observe` 的 `mode=region` 配合 CSS `query` 和上次 `stateCursor` 作为 `since_cursor`，检查返回模式以识别完整回退。查找截断列表中的目标可用 `mode=deep_find`，将唯一匹配返回的 `action_target` 用作动作的 `target`。详见[调用示例](tests/smoke.py)。
+
 面向 Agent 的 [原生 Rust SDK](sdk/rust/README.md) 支持单机和多节点。REST `POST /api/v1/lite/sessions/{id}/turn` 或 MCP `browser_turn` 可一次完成定位、执行、等待和增量观察。见[实测对照](docs/agent-performance.md)。
 
 多节点部署见 [统一配置与接口](docs/fleet.md)、[TOML 示例](examples/fleet.toml) 和 [双节点实测](docs/fleet-release.json)。以下为未设置 LITE_FLEET_CONFIG 时的单机用法。
@@ -61,7 +67,7 @@ POST /act-batch 或 browser_act_batch 的 steps 包含 1–20 个动作，支持
 
 ## 生命周期与资源
 
-LITE_MAX_SESSIONS 默认 4（1–64），LITE_IDLE_TIMEOUT_SECONDS 默认 900（30–86400）。在途操作保护空闲期，等待超时后重新计时。POST /close 使用 hibernate=true 休眠。下次操作按原 Profile 启动，Chromium 恢复上次会话，崩溃恢复也按需进行。POST /profile 使用 action=save 或 restore 加 checkpoint_id。站点主动注销、清理浏览数据和突发崩溃前未落盘内容无法保证恢复。
+LITE_MAX_SESSIONS 默认 4（1–64），LITE_IDLE_TIMEOUT_SECONDS 默认 900（30–86400）。在途操作保护空闲期，等待超时后重新计时。POST /close 使用 hibernate=true 休眠。下次操作按原 Profile 启动，完整 Chromium 尝试恢复上次会话。独立 Headless Shell 默认不恢复标签，可信测试站点可显式配置 LITE_SHELL_RESTORE_ORIGINS（逗号分隔的精确 origin）在唤醒时重新 GET 已记录且不含查询或片段的页面，崩溃恢复也按需进行。POST /profile 使用 action=save 或 restore 加 checkpoint_id。站点主动注销、清理浏览数据和突发崩溃前未落盘内容无法保证恢复。
 
 LITE_TAB_LIMIT 默认 8，限制 open_tab，不限制网页自行打开的窗口。仅 Linux 可配置已委派给服务用户的 LITE_CGROUP_ROOT，并启用每浏览器 LITE_CPU_MILLIS、LITE_MEMORY_MIB、LITE_PID_LIMIT（默认 600、1280、192）。未指定委派目录时显式请求硬限制会拒绝启动。macOS 只执行会话、动作开页限制和压力背压。
 

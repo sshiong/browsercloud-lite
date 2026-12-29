@@ -1,5 +1,7 @@
 # Agent 操控开销实测
 
+最新版本与 69c56e7 的同机回归、延迟回退及适用范围见[优化报告](optimization.md)。
+
 在 macOS arm64 上用 Rust stable 1.97.0 release 和 Google Chrome 159.0.8154.59，先后运行 [7f62870](https://github.com/sshiong/browsercloud-lite/commit/7f62870e2028649ad5266f05acf0813dff8f570e) 和当前服务。结果见[原始汇总](agent-release.json)。
 
 同一受控页面包含 52 个控件。每轮输入不同文本，点击提交，等待页面延迟 45 ms 写入包含文本和递增计数的标题，然后检查结果。各模式预热一次，之后 30 次。都使用持久 HTTP 连接、活跃浏览器和零额外鼠标移动时长。时间包含请求、浏览器执行、页面等待和客户端读取。没有调用外部 LLM，不含建会话或模型推理，不代表跨机网络延迟。
