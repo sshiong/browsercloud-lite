@@ -33,9 +33,16 @@ impl LiteRuntime {
                 .map(|(id, s)| (id.clone(), s.runtime_key.clone(), s.input.clone()))
                 .collect()
         };
-        for (session_id, runtime_key, input) in live_entries {
-            let _ = input.release_if_idle(watchdog_timeout).await;
-            if let Ok(health) = self.supervisor.health(&runtime_key).await {
+        use futures_util::StreamExt;
+        let mut checks = futures_util::stream::iter(live_entries)
+            .map(|(session_id, runtime_key, input)| async move {
+                let _ = input.release_if_idle(watchdog_timeout).await;
+                let health = self.supervisor.health(&runtime_key).await;
+                (session_id, input, health)
+            })
+            .buffer_unordered(4);
+        while let Some((session_id, input, health)) = checks.next().await {
+            if let Ok(health) = health {
                 if matches!(health, RuntimeHealth::Crashed(_)) {
                     let Ok(Some(record)) = self.store.get_session(&session_id) else {
                         continue;

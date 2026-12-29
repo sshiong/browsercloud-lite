@@ -130,12 +130,12 @@ impl LiteRuntime {
             "region" => {
                 use state_collector::BrowserStateCollector;
                 let root = params.query.as_deref().context("REGION_ROOT_REQUIRED")?;
-                let previous = self
-                    .live
-                    .lock()
-                    .await
-                    .get(session_id)
-                    .and_then(|s| s.last_states.last().cloned());
+                let previous = self.live.lock().await.get(session_id).and_then(|s| {
+                    s.region_base
+                        .as_ref()
+                        .or_else(|| s.last_states.last())
+                        .cloned()
+                });
                 if let Some(base) = previous.filter(|s| {
                     params.since_cursor.as_deref() == Some(&state_cursor(s))
                         && s.targets.len() <= 40
@@ -147,8 +147,18 @@ impl LiteRuntime {
                     if let Ok(partial) =
                         Box::pin(self.collector.resync_region(session_id, root, &base)).await
                     {
+                        let partial = Arc::new(partial);
+                        self.store
+                            .touch_session_activity(session_id, Some(&partial.url))?;
+                        if partial.targets.len() <= 40
+                            && super::history::owned_bytes(&partial) <= 512 * 1024
+                        {
+                            if let Some(live) = self.live.lock().await.get_mut(session_id) {
+                                live.region_base = Some(partial.clone());
+                            }
+                        }
                         return Ok(
-                            json!({"mode":"region","partial":true,"stateVersion":partial.state_version,"targetRevision":partial.target_revision,"summary":compact_tree_payload(&partial)}),
+                            json!({"mode":"region","partial":true,"stateCursor":state_cursor(&partial),"stateVersion":partial.state_version,"targetRevision":partial.target_revision,"summary":compact_tree_payload(&partial)}),
                         );
                     }
                 }

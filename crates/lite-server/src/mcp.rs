@@ -507,6 +507,8 @@ pub fn mcp_tool_catalog() -> Vec<Value> {
                 "required": ["session_id"],
                 "properties": {
                     "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+                    "visible_only":{"type":"boolean","description":"Only visible viewport controls, excluding occluded targets"},
+                    "omit_values":{"type":"boolean","description":"Exclude form values from the projected rows"},
                     "brief": { "type": "boolean", "description": "Compact [id,role,name?,attrs?] diff/full rows" },
                     "session_id": { "type": "string" },
                     "since_cursor": { "type": "string" },

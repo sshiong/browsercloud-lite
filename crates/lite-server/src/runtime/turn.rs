@@ -41,6 +41,10 @@ impl Locator {
 pub struct Turn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     brief: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    visible_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    omit_values: bool,
     #[serde(default)]
     steps: Vec<ActionStepParams>,
     since_cursor: Option<String>,
@@ -53,12 +57,15 @@ fn trim(text: &str) -> &str {
     &text[..text.floor_char_boundary(text.len().min(160))]
 }
 
-fn item(t: &InteractiveTarget) -> Value {
+fn item(t: &InteractiveTarget, omit_values: bool) -> Value {
     let mut v = json!({"id":t.element_id,"role":t.role});
     if t.sensitive {
         v["sensitive"] = json!(true);
     } else {
         for (key, text) in [("name", &t.name), ("value", &t.value)] {
+            if omit_values && key == "value" {
+                continue;
+            }
             if let Some(text) = text.as_deref().filter(|s| !s.is_empty()) {
                 v[key] = json!(trim(text));
                 if text.len() > 160 {
@@ -87,6 +94,8 @@ fn item(t: &InteractiveTarget) -> Value {
 }
 
 struct Filter {
+    visible_only: bool,
+    omit_values: bool,
     query: String,
     limit: usize,
 }
@@ -96,6 +105,9 @@ impl Filter {
         h.update(s.session_id.as_bytes());
         h.update(actions::state_cursor(s).as_bytes());
         h.update(&[self.limit as u8]);
+        if self.visible_only || self.omit_values {
+            h.update(&[255, self.visible_only as u8, self.omit_values as u8]);
+        }
         h.update(self.query.as_bytes());
         hex_encode(&h.finish().as_ref()[..16])
     }
@@ -104,13 +116,16 @@ impl Filter {
             .targets
             .iter()
             .filter(|t| {
-                (t.visible || t.visibility_reason.as_deref() == Some("OUTSIDE_VIEWPORT"))
-                    && (self.query.is_empty()
-                        || t.role.to_lowercase().contains(&self.query)
-                        || (!t.sensitive
-                            && t.name
-                                .as_deref()
-                                .is_some_and(|n| n.to_lowercase().contains(&self.query))))
+                (if self.visible_only {
+                    t.visible && t.in_viewport && !t.occluded
+                } else {
+                    t.visible || t.visibility_reason.as_deref() == Some("OUTSIDE_VIEWPORT")
+                }) && (self.query.is_empty()
+                    || t.role.to_lowercase().contains(&self.query)
+                    || (!t.sensitive
+                        && t.name
+                            .as_deref()
+                            .is_some_and(|n| n.to_lowercase().contains(&self.query))))
             })
             .collect();
         targets.sort_by_key(|t| {
@@ -122,7 +137,11 @@ impl Filter {
             (!t.focused, !t.in_viewport, y, x)
         });
         let mut targets = targets.into_iter();
-        let items = targets.by_ref().take(self.limit).map(item).collect();
+        let items = targets
+            .by_ref()
+            .take(self.limit)
+            .map(|t| item(t, self.omit_values))
+            .collect();
         (
             items,
             targets.next().is_some() || s.quality != StateQuality::Complete,
@@ -204,6 +223,8 @@ impl LiteRuntime {
     pub async fn turn(&self, caller: &AgentTokenRecord, id: &str, params: Turn) -> Result<Value> {
         let before = Instant::now();
         let filter = Filter {
+            visible_only: params.visible_only,
+            omit_values: params.omit_values,
             limit: params.limit.unwrap_or(30),
             query: params.query.unwrap_or_default().to_lowercase(),
         };

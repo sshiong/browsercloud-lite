@@ -297,6 +297,7 @@ struct LiveSessionState {
     runtime_key: String,
     cdp_endpoint: String,
     input: Arc<CdpDesktopInput>,
+    region_base: Option<Arc<CurrentState>>,
     last_states: history::History,
     warm_handoff: Option<(PathBuf, PathBuf, PathBuf)>,
     egress_guard: Option<EgressGuardHandle>,
@@ -1264,6 +1265,7 @@ impl LiteRuntime {
                         runtime_key,
                         cdp_endpoint,
                         input,
+                        region_base: None,
                         last_states: Default::default(),
                         warm_handoff,
                         egress_guard,
@@ -1375,6 +1377,7 @@ impl LiteRuntime {
 
         let bytes = history::owned_bytes(&state);
         if let Some(entry) = self.live.lock().await.get_mut(session_id) {
+            entry.region_base = None;
             entry.last_states.push(state.clone(), bytes);
         }
         Ok((state, ws))

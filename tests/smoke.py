@@ -318,6 +318,40 @@ def test():
             dict(mode="region", query="#box", since_cursor=before["stateCursor"]),
         )
         assert reg["mode"] == "region", reg["mode"]
+        for _ in range(3):
+            reg = call(
+                s + "/observe",
+                dict(mode="region", query="#box", since_cursor=reg["stateCursor"]),
+            )
+            assert reg["mode"] == "region"
+        first = call(s + "/turn", dict(brief=True))
+        second = call(
+            s + "/turn",
+            dict(
+                brief=True,
+                visible_only=True,
+                omit_values=True,
+                since_cursor=first["cursor"],
+            ),
+        )
+        assert second["reset"]
+        for fmt in ("text", "structured"):
+            reply = call(
+                "/mcp",
+                dict(
+                    jsonrpc="2.0",
+                    id=101,
+                    method="tools/call",
+                    params={
+                        "name": "browser_turn",
+                        "arguments": {"session_id": s.split("/")[-1], "brief": True},
+                        "_meta": {"browsercloud.dev/result": fmt},
+                    },
+                ),
+            )["result"]
+            assert bool(reply["content"]) == (fmt == "text") and (
+                "structuredContent" in reply
+            ) == (fmt == "structured")
         assert (
             call(
                 s + "/observe",
