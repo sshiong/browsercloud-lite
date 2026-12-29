@@ -309,6 +309,44 @@ def test():
         results["after"] = usage()
         return
     global page
+    if stage == "passive":
+        import io
+        from PIL import Image
+
+        page = b"""<body style="background:blue"><button>fixture</button><input><script>
+        const start=performance.now()
+        function paint(t){
+          if(t-start>1550){document.body.style.background='lime';return}
+          document.body.style.background='rgb('+Math.floor(t%255)+',0,190)'
+          requestAnimationFrame(paint)
+        }requestAnimationFrame(paint)
+        </script></body>"""
+        s = create()
+        observe(s)
+        with connect(
+            "ws://" + addr + s + "/screen?format=jpeg&fps=5",
+            additional_headers=headers,
+            proxy=None,
+            close_timeout=1,
+        ) as ws:
+            start = time.monotonic()
+            received = 0
+            while time.monotonic() - start < 5:
+                raw = ws.recv(timeout=2)
+                if not isinstance(raw, bytes):
+                    continue
+                received += 1
+                if Image.open(io.BytesIO(raw)).getpixel((120, 130))[1] > 200:
+                    break
+            else:
+                raise AssertionError("static tail missing")
+            results["frames_through_tail"] = received
+            while time.monotonic() - start < 50 and call("/healthz")["runningSessions"]:
+                time.sleep(0.5)
+            assert call(api)["sessions"][0]["state"] == "HIBERNATED"
+            results["passive_idle_s"] = round(time.monotonic() - start, 1)
+        assert observe(s)["summary"]["targets"]
+        return
     if stage == "focus":
         page = b"""<button>test</button><input aria-label=editor onfocus="document.querySelector('textarea').focus()"><textarea></textarea>"""
         s = create()
