@@ -2230,7 +2230,7 @@ impl CdpStateCollector {
 
     fn snapshot_request(root_selector: Option<&str>) -> String {
         let requested_root = serde_json::to_string(&root_selector).expect("string or null");
-        let expression = r#"
+        let expression = concat!(r#"
             (() => {
               const requestedRoot = __REQUESTED_ROOT__;
               const selector = [
@@ -2397,33 +2397,7 @@ impl CdpStateCollector {
                 }
                 return null;
               };
-              const pathFor = (element) => {
-                const parts = [];
-                let current = element;
-                while (current && current.nodeType === Node.ELEMENT_NODE && parts.length < 24) {
-                  const tag = current.tagName.toLowerCase();
-                  let index = 1;
-                  let sibling = current.previousElementSibling;
-                  while (sibling) {
-                    if (sibling.tagName === current.tagName) index += 1;
-                    sibling = sibling.previousElementSibling;
-                  }
-                  parts.unshift(`${tag}:nth-of-type(${index})`);
-                  const parent = current.parentElement;
-                  if (parent) {
-                    current = parent;
-                  } else {
-                    const root = current.getRootNode?.();
-                    if (root instanceof ShadowRoot) {
-                      parts.unshift('>>shadow>>');
-                      current = root.host;
-                    } else {
-                      current = null;
-                    }
-                  }
-                }
-                return parts.join('>');
-              };
+              "#, include_str!("dom_path.js"), r#"
               const visibilityFor = (element, rect, frameOffsetX, frameOffsetY) => {
                 let current = element;
                 let reason = null;
@@ -2507,14 +2481,10 @@ impl CdpStateCollector {
                   && !control.disabled && !sensitiveFor(control);
               };
               const walk = (walkRoot, frameId = 'main', offsetX = 0, offsetY = 0, prefix = '') => {
-                const elements = walkRoot === document
-                  ? Array.from(document.querySelectorAll('*'))
-                  : [
-                      ...(walkRoot.matches?.('*') ? [walkRoot] : []),
-                      ...Array.from(walkRoot.querySelectorAll?.('*') || [])
-                    ];
-                for (const element of elements) {
-                  const isCandidate = interactiveCandidate(element);
+                const elements = walkRoot.querySelectorAll('*');
+                for (let i = walkRoot.nodeType === 1 ? -1 : 0; i < elements.length; i++) {
+                  const element = i < 0 ? walkRoot : elements[i];
+                  const isCandidate = candidates.length < 201 && interactiveCandidate(element);
                   const isContainer = !!element.shadowRoot || element.tagName === 'IFRAME';
                   if (!isCandidate && !isContainer) continue;
                   const path = `${prefix}${pathFor(element)}`;
@@ -2650,7 +2620,7 @@ impl CdpStateCollector {
                 documentFocused: document.hasFocus()
               };
             })()
-        "#
+        "#)
         .replace("__REQUESTED_ROOT__", &requested_root);
         let request = serde_json::json!({
             "id": 1,
@@ -3251,38 +3221,13 @@ impl CdpStateCollector {
             .await
             .map_err(|_| anyhow::anyhow!("CDP scroll-into-view connection timed out"))??;
         let requested_path = serde_json::to_string(path)?;
-        let expression = r#"
+        let expression = concat!(r#"
           (() => {
             const expected = __EXPECTED_PATH__;
-            const pathFor = (element) => {
-              const parts = [];
-              let current = element;
-              while (current && current.nodeType === Node.ELEMENT_NODE && parts.length < 24) {
-                const tag = current.tagName.toLowerCase();
-                let index = 1;
-                let sibling = current.previousElementSibling;
-                while (sibling) {
-                  if (sibling.tagName === current.tagName) index += 1;
-                  sibling = sibling.previousElementSibling;
-                }
-                parts.unshift(`${tag}:nth-of-type(${index})`);
-                const parent = current.parentElement;
-                if (parent) current = parent;
-                else {
-                  const root = current.getRootNode?.();
-                  if (root instanceof ShadowRoot) {
-                    parts.unshift('>>shadow>>');
-                    current = root.host;
-                  } else current = null;
-                }
-              }
-              return parts.join('>');
-            };
+            "#, include_str!("dom_path.js"), r#"
             let found = null;
             const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot === document
-                ? Array.from(document.querySelectorAll('*'))
-                : Array.from(walkRoot.querySelectorAll?.('*') || []);
+              const elements = walkRoot.querySelectorAll('*');
               for (const element of elements) {
                 const candidate = `${prefix}${pathFor(element)}`;
                 if (candidate === expected) { found = element; return true; }
@@ -3301,7 +3246,7 @@ impl CdpStateCollector {
             found.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
             return true;
           })()
-        "#
+        "#)
         .replace("__EXPECTED_PATH__", &requested_path);
         socket
             .send(Message::Text(
@@ -3345,40 +3290,15 @@ impl CdpStateCollector {
             .map_err(|_| anyhow::anyhow!("CDP select probe connection timed out"))??;
         let requested_path = serde_json::to_string(target_path)?;
         let requested_query = serde_json::to_string(option_query)?;
-        let expression = r#"
+        let expression = concat!(r#"
           (() => {
             const expected = __EXPECTED_PATH__;
             const query = String(__QUERY__ || '').trim();
             const lowerQuery = query.toLowerCase();
-            const pathFor = (element) => {
-              const parts = [];
-              let current = element;
-              while (current && current.nodeType === Node.ELEMENT_NODE && parts.length < 24) {
-                const tag = current.tagName.toLowerCase();
-                let index = 1;
-                let sibling = current.previousElementSibling;
-                while (sibling) {
-                  if (sibling.tagName === current.tagName) index += 1;
-                  sibling = sibling.previousElementSibling;
-                }
-                parts.unshift(`${tag}:nth-of-type(${index})`);
-                const parent = current.parentElement;
-                if (parent) current = parent;
-                else {
-                  const root = current.getRootNode?.();
-                  if (root instanceof ShadowRoot) {
-                    parts.unshift('>>shadow>>');
-                    current = root.host;
-                  } else current = null;
-                }
-              }
-              return parts.join('>');
-            };
+            "#, include_str!("dom_path.js"), r#"
             let found = null;
             const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot === document
-                ? Array.from(document.querySelectorAll('*'))
-                : Array.from(walkRoot.querySelectorAll?.('*') || []);
+              const elements = walkRoot.querySelectorAll('*');
               for (const element of elements) {
                 const candidate = `${prefix}${pathFor(element)}`;
                 if (candidate === expected) { found = element; return true; }
@@ -3421,7 +3341,7 @@ impl CdpStateCollector {
               || !!found.querySelector?.('input:not([type="hidden"]):not([disabled])');
             return { status: 'CUSTOM_DROPDOWN', isTextInput };
           })()
-        "#
+        "#)
         .replace("__EXPECTED_PATH__", &requested_path)
         .replace("__QUERY__", &requested_query);
         socket
@@ -3650,38 +3570,13 @@ impl CdpStateCollector {
             .await
             .map_err(|_| anyhow::anyhow!("CDP file upload connection timed out"))??;
         let requested_path = serde_json::to_string(&path)?;
-        let expression = r#"
+        let expression = concat!(r#"
           (() => {
             const expected = __EXPECTED_PATH__;
-            const pathFor = (element) => {
-              const parts = [];
-              let current = element;
-              while (current && current.nodeType === Node.ELEMENT_NODE && parts.length < 24) {
-                const tag = current.tagName.toLowerCase();
-                let index = 1;
-                let sibling = current.previousElementSibling;
-                while (sibling) {
-                  if (sibling.tagName === current.tagName) index += 1;
-                  sibling = sibling.previousElementSibling;
-                }
-                parts.unshift(`${tag}:nth-of-type(${index})`);
-                const parent = current.parentElement;
-                if (parent) current = parent;
-                else {
-                  const root = current.getRootNode?.();
-                  if (root instanceof ShadowRoot) {
-                    parts.unshift('>>shadow>>');
-                    current = root.host;
-                  } else current = null;
-                }
-              }
-              return parts.join('>');
-            };
+            "#, include_str!("dom_path.js"), r#"
             let found = null;
             const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot === document
-                ? Array.from(document.querySelectorAll('*'))
-                : Array.from(walkRoot.querySelectorAll?.('*') || []);
+              const elements = walkRoot.querySelectorAll('*');
               for (const element of elements) {
                 const candidate = `${prefix}${pathFor(element)}`;
                 if (candidate === expected) { found = element; return true; }
@@ -3698,7 +3593,7 @@ impl CdpStateCollector {
             walk(document);
             return found;
           })()
-        "#
+        "#)
         .replace("__EXPECTED_PATH__", &requested_path);
         socket
             .send(Message::Text(

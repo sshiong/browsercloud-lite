@@ -148,6 +148,22 @@ def test():
         except OSError:
             time.sleep(0.05)
     assert results["health"] == "UP"
+    if stage == "dense":
+        import statistics
+        global page
+        for n in [50,200,500,1000,3000]:
+            page=b'<input aria-label=editor>'+b''.join(f'<button>test{i}</button>'.encode() for i in range(n-1))
+            s=create()
+            observe(s)
+            values=[]
+            for _ in range(9):
+                t=time.monotonic()
+                r=observe(s)
+                values.append(1000*(time.monotonic()-t))
+                assert len(r['summary']['targets'])==min(n,200)
+            results[n]=round(statistics.median(values),2)
+            call(s+'/close',{'hibernate':False})
+        return
     if stage == "warm":
         for _ in range(100):
             if call("/healthz")["warmPoolReady"] == 1:
