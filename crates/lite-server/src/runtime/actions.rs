@@ -141,7 +141,8 @@ impl LiteRuntime {
                         && s.targets.len() <= 40
                         && matches!(s.quality, state_collector::StateQuality::Complete)
                 }) {
-                    if let Ok(partial) = Box::pin(self.collector.resync_region(session_id, root, &base)).await
+                    if let Ok(partial) =
+                        Box::pin(self.collector.resync_region(session_id, root, &base)).await
                     {
                         return Ok(
                             json!({"mode":"region","partial":true,"stateVersion":partial.state_version,"targetRevision":partial.target_revision,"summary":compact_tree_payload(&partial)}),
@@ -519,6 +520,26 @@ impl LiteRuntime {
         Ok(reply)
     }
 
+    async fn wait_option(&self, id: &str, value: &str, ms: u64) -> Result<Option<(i32, i32)>> {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        let mut delay = 15;
+        loop {
+            let found = self
+                .collector
+                .find_visible_dropdown_option(id, value)
+                .await?;
+            if found.is_some() || Instant::now() >= deadline {
+                return Ok(found);
+            }
+            tokio::time::sleep(
+                Duration::from_millis(delay)
+                    .min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
+            delay = (delay * 2).min(60);
+        }
+    }
+
     async fn wait_state(
         &self,
         session_id: &str,
@@ -656,14 +677,13 @@ impl LiteRuntime {
             // Avoid full DOM traversal while waiting solely on title/url predicates.
             // Always confirm with a fresh full read once the hint matches.
             if can_page_hint && left > Duration::from_millis(15) {
-                let mut hint_ms = 5u64;
                 loop {
                     let rem = deadline.saturating_duration_since(Instant::now());
                     if rem <= Duration::from_millis(15) {
                         break;
                     }
                     tokio::time::sleep(
-                        Duration::from_millis(hint_ms).min(rem - Duration::from_millis(10)),
+                        poll_delay(budget.saturating_sub(rem)).min(rem - Duration::from_millis(10)),
                     )
                     .await;
                     let Some((title, url)) = self.collector.page_hint(session_id).await else {
@@ -684,12 +704,6 @@ impl LiteRuntime {
                         let _ = self.store.touch_session_activity(session_id, None);
                         last_activity_touch = Instant::now();
                     }
-                    hint_ms = match hint_ms {
-                        5 => 10,
-                        10 => 20,
-                        20 => 35,
-                        _ => 40,
-                    };
                 }
                 continue;
             }
@@ -697,13 +711,7 @@ impl LiteRuntime {
             tokio::time::sleep(delay).await;
             // Rapidly changing UI settles in a few frames. Slow down idle polling.
             if matches!(params.mode.as_str(), "element_ready" | "app_condition") {
-                delay_ms = match delay_ms {
-                    12 => 20,
-                    20 => 35,
-                    35 => 60,
-                    60 => 100,
-                    _ => 150,
-                };
+                delay_ms = poll_delay(budget.saturating_sub(left)).as_millis() as u64;
             }
         }
     }
@@ -950,12 +958,9 @@ impl LiteRuntime {
                         let res: Result<()> = async {
                             input.mouse_move(cx, cy, next()).await?;
                             input.mouse_click(0, 1, next()).await?;
-                            tokio::time::sleep(Duration::from_millis(180)).await;
+
                             input.keep_alive().await;
-                            if let Some((ox, oy)) = self
-                                .collector
-                                .find_visible_dropdown_option(session_id, value)
-                                .await?
+                            if let Some((ox, oy)) = self.wait_option(session_id, value, 180).await?
                             {
                                 input.mouse_move(ox, oy, next()).await?;
                                 input.mouse_click(0, 1, next()).await?;
@@ -963,11 +968,9 @@ impl LiteRuntime {
                             }
                             if is_text_input {
                                 select_all_and_type(&input, value, &mut next).await?;
-                                tokio::time::sleep(Duration::from_millis(180)).await;
-                                if let Some((ox, oy)) = self
-                                    .collector
-                                    .find_visible_dropdown_option(session_id, value)
-                                    .await?
+
+                                if let Some((ox, oy)) =
+                                    self.wait_option(session_id, value, 180).await?
                                 {
                                     input.mouse_move(ox, oy, next()).await?;
                                     input.mouse_click(0, 1, next()).await?;
@@ -977,11 +980,8 @@ impl LiteRuntime {
                                 }
                                 return Ok(());
                             }
-                            tokio::time::sleep(Duration::from_millis(220)).await;
-                            if let Some((ox, oy)) = self
-                                .collector
-                                .find_visible_dropdown_option(session_id, value)
-                                .await?
+
+                            if let Some((ox, oy)) = self.wait_option(session_id, value, 220).await?
                             {
                                 input.mouse_move(ox, oy, next()).await?;
                                 input.mouse_click(0, 1, next()).await?;
@@ -1279,6 +1279,17 @@ async fn glide(
             last = p;
         }
     }
+}
+
+fn poll_delay(elapsed: Duration) -> Duration {
+    Duration::from_millis(match elapsed.as_millis() {
+        0..=30 => 10,
+        31..=199 => 25,
+        200..=999 => 75,
+        1000..=4999 => 200,
+        5000..=29999 => 500,
+        _ => 1000,
+    })
 }
 
 async fn select_all_and_type<F: FnMut() -> u64>(
