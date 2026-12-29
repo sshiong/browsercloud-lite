@@ -175,7 +175,7 @@ impl LiteRuntime {
 struct WriteCmd {
     msg: Message,
     interactive: bool,
-    swap: Option<(watch::Receiver<Latest>, watch::Sender<StreamConfig>)>,
+    swap: Option<watch::Receiver<Latest>>,
     fps: Option<Option<u32>>,
 }
 impl WriteCmd {
@@ -191,6 +191,7 @@ impl WriteCmd {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct StreamConfig {
+    fps: u32,
     quality: u8,
     max_width: Option<u32>,
     max_height: Option<u32>,
@@ -198,6 +199,7 @@ struct StreamConfig {
 impl Default for StreamConfig {
     fn default() -> Self {
         Self {
+            fps: 60,
             quality: 70,
             max_width: None,
             max_height: None,
@@ -205,8 +207,8 @@ impl Default for StreamConfig {
     }
 }
 impl StreamConfig {
-    fn start_params(self) -> Value {
-        let mut p = json!({"format":"jpeg","quality":self.quality,"everyNthFrame":1});
+    fn start_params(self, nth: u32) -> Value {
+        let mut p = json!({"format":"jpeg","quality":self.quality,"everyNthFrame":nth});
         if let Some(w) = self.max_width {
             p["maxWidth"] = json!(w);
         }
@@ -357,6 +359,7 @@ impl Options {
     }
     fn stream_config(&self) -> StreamConfig {
         StreamConfig {
+            fps: self.fps.unwrap_or(60),
             quality: self.quality.unwrap_or(70),
             max_width: self.max_width,
             max_height: self.max_height,
@@ -386,38 +389,76 @@ impl Frame {
     }
 }
 type Latest = Option<Arc<Frame>>;
+// Changes and disconnects update the source under one short synchronous lock.
+// A slow background tab must never lower the quality or FPS of another viewer.
+#[derive(Clone)]
+struct Audience {
+    cfg: watch::Sender<StreamConfig>,
+    viewers: Arc<std::sync::Mutex<HashMap<Uuid, StreamConfig>>>,
+}
+struct Subscription {
+    audience: Audience,
+    id: Uuid,
+}
+impl Audience {
+    fn join(&self, options: &Options) -> Subscription {
+        let sub = Subscription {
+            audience: self.clone(),
+            id: Uuid::new_v4(),
+        };
+        sub.update(Some(options));
+        sub
+    }
+}
+impl Subscription {
+    fn update(&self, options: Option<&Options>) {
+        let mut members = self.audience.viewers.lock().unwrap();
+        if let Some(opts) = options {
+            members.insert(self.id, opts.stream_config());
+        } else {
+            members.remove(&self.id);
+        }
+        if members.is_empty() {
+            return;
+        }
+        let fps = members.values().map(|o| o.fps).max().unwrap();
+        let quality = members.values().map(|o| o.quality).max().unwrap();
+        self.audience.cfg.send_if_modified(|c| {
+            let changed = c.fps != fps || c.quality != quality;
+            c.fps = fps;
+            c.quality = quality;
+            changed
+        });
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.update(None)
+    }
+}
+
 pub(super) struct Feed {
     url: String,
     sender: std::sync::Weak<watch::Sender<Latest>>,
-    cfg: watch::Sender<StreamConfig>,
+    audience: Audience,
 }
 fn subscribe(
     live: &mut LiveSessionState,
     url: &str,
     options: &Options,
-) -> Option<(watch::Receiver<Latest>, watch::Sender<StreamConfig>)> {
+) -> Option<(watch::Receiver<Latest>, Subscription)> {
     // A scaled viewer must never change the coordinate space of another viewer.
     live.screens.retain(|f| f.sender.strong_count() > 0);
     if let Some(feed) = live.screens.iter().find(|f| {
-        let cfg = f.cfg.borrow();
+        let cfg = f.audience.cfg.borrow();
         f.url == url && cfg.max_width == options.max_width && cfg.max_height == options.max_height
     }) {
         if let Some(tx) = feed.sender.upgrade().filter(|tx| tx.receiver_count() > 0) {
-            if let Some(q) = options.quality {
-                feed.cfg.send_if_modified(|c| {
-                    if c.quality != q {
-                        c.quality = q;
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
             let mut rx = tx.subscribe();
             if rx.borrow().is_some() {
                 rx.mark_changed();
             }
-            return Some((rx, feed.cfg.clone()));
+            return Some((rx, feed.audience.join(options)));
         }
     }
     // Reserve the native feed for interactive clients even if all scaled
@@ -427,7 +468,7 @@ fn subscribe(
             .screens
             .iter()
             .filter(|f| {
-                let cfg = f.cfg.borrow();
+                let cfg = f.audience.cfg.borrow();
                 f.url == url
                     && (cfg.max_width.is_some() || cfg.max_height.is_some())
                     && f.sender.upgrade().is_some_and(|tx| tx.receiver_count() > 0)
@@ -441,10 +482,15 @@ fn subscribe(
     let (cfg_tx, cfg_rx) = watch::channel(init_cfg);
     let (tx, rx) = watch::channel(None);
     let tx = Arc::new(tx);
+    let audience = Audience {
+        cfg: cfg_tx,
+        viewers: Arc::default(),
+    };
+    let sub = audience.join(options);
     live.screens.push(Feed {
         url: url.into(),
         sender: Arc::downgrade(&tx),
-        cfg: cfg_tx.clone(),
+        audience,
     });
     let url = url.to_owned();
     tokio::spawn(async move {
@@ -452,7 +498,7 @@ fn subscribe(
             tracing::debug!(error = %err, "screencast capture ended");
         }
     });
-    Some((rx, cfg_tx))
+    Some((rx, sub))
 }
 
 #[derive(Deserialize)]
@@ -483,29 +529,45 @@ async fn capture(
     )
     .await??;
     let mut id = 1u64;
-    let init_cfg = *cfg_rx.borrow_and_update();
-    cdp.send(Wire::Text(
-        json!({"id":id,"method":"Page.startScreencast","params":init_cfg.start_params()})
-            .to_string(),
-    ))
-    .await?;
+    // Start unthinned so even a static document immediately has a first frame.
+    // Only thin sustained animation. After a quiet gap, re-arm at 1 to flush
+    // the final damage and catch the next isolated change.
+    let mut cfg = *cfg_rx.borrow_and_update();
+    let mut nth = 1u32;
+    let mut burst = 0;
+    let mut previous = tokio::time::Instant::now();
+    let mut restart = true;
     loop {
-        let msg = tokio::select! {
-            _=tx.closed()=>break,
-            changed=cfg_rx.changed()=>{
-                if changed.is_err(){break;}
-                let cfg = *cfg_rx.borrow_and_update();
-                id += 1;
+        if restart {
+            if id > 1 {
                 cdp.send(Wire::Text(
                     json!({"id":id,"method":"Page.stopScreencast"}).to_string(),
                 ))
                 .await?;
                 id += 1;
-                cdp.send(Wire::Text(
-                    json!({"id":id,"method":"Page.startScreencast","params":cfg.start_params()})
-                        .to_string(),
-                ))
-                .await?;
+            }
+            cdp.send(Wire::Text(
+                json!({"id":id,"method":"Page.startScreencast","params":cfg.start_params(nth)})
+                    .to_string(),
+            ))
+            .await?;
+            id += 1;
+            previous = tokio::time::Instant::now();
+            burst = 0;
+            restart = false;
+        }
+        let msg = tokio::select! {
+            _=tx.closed()=>break,
+            changed=cfg_rx.changed()=>{
+                if changed.is_err(){break}
+                cfg=*cfg_rx.borrow_and_update();
+                nth=1;
+                restart=true;
+                continue;
+            }
+            _=tokio::time::sleep_until(previous+Duration::from_millis(100+40*nth as u64)),if nth>1=>{
+                nth=1;
+                restart=true;
                 continue;
             }
             msg=cdp.next()=>msg,
@@ -532,6 +594,19 @@ async fn capture(
             ))),
         )
         .await??;
+        let now = tokio::time::Instant::now();
+        if nth == 1 && cfg.fps <= 15 {
+            if now - previous < Duration::from_millis(29) {
+                burst += 1;
+            } else {
+                burst = 0;
+            }
+            if burst >= 6 {
+                nth = (40 / cfg.fps).clamp(2, 8);
+                restart = true;
+            }
+        }
+        previous = now;
         let frame = Frame {
             data,
             metadata: v.params.metadata,
@@ -568,7 +643,7 @@ async fn write_view(
             biased;
             cmd=replies.recv()=>{
                 let cmd=cmd.context("DISCONNECTED")?;
-                if let Some((rx, _))=cmd.swap {
+                if let Some(rx)=cmd.swap {
                     frames=rx;
                     pending=false;
                     ended=false;
@@ -646,7 +721,8 @@ pub(crate) async fn upgrade(
             None => return axum::http::StatusCode::CONFLICT.into_response(),
         };
     let serve = move |client: WebSocket| async move {
-        let _guard = active;
+        drop(active);
+        let mut human_activity = None;
         let (sink, mut source) = client.split();
         let (tx, replies) = mpsc::channel(64);
         // Finish in-flight input before releasing ownership, even if the
@@ -771,8 +847,8 @@ pub(crate) async fn upgrade(
                                 &options,
                             )
                             .context("SCREEN_SIZE_LIMIT")?;
-                            feed_cfg = cfg.clone();
-                            swap = Some((rx, cfg));
+                            feed_cfg = cfg;
+                            swap = Some(rx);
                         }
                         current_tab_id = Some(snap.active_tab_id.clone());
                         let mut reply = json!({"ok":error.is_none(),"control":permit.is_some(),"occupied":*human.borrow(),"activeTabId":snap.active_tab_id,"tabs":snap.tabs,"tabLimit":rt.limits.tab_budget,"switched":swap.is_some()});
@@ -799,16 +875,12 @@ pub(crate) async fn upgrade(
                             && quality.is_none_or(|q| (20..=95).contains(&q));
                         if valid {
                             if let Some(q) = quality {
-                                options.quality = Some(q);
-                                feed_cfg.send_if_modified(|c| {
-                                    if c.quality != q {
-                                        c.quality = q;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                });
+                                options.quality = Some(q)
                             }
+                            if let Some(f) = fps {
+                                options.fps = (f > 0).then_some(f)
+                            }
+                            feed_cfg.update(Some(&options));
                         }
                         let mut reply = json!({"ok":valid,"control":permit.is_some(),"occupied":*human.borrow()});
                         if let Some(n) = seq {
@@ -895,9 +967,29 @@ pub(crate) async fn upgrade(
                             continue;
                         }
                     }
+                    let takeover = if matches!(cmd, Command::Takeover) {
+                        let lock = rt.session_lock(&id).await;
+                        let _guard = lock.lock().await;
+                        ensure!(
+                            rt.live
+                                .lock()
+                                .await
+                                .get(&id)
+                                .is_some_and(|s| Arc::ptr_eq(&s.input, &input)),
+                            "SESSION_NOT_RUNNING"
+                        );
+                        Some(rt.begin_active_op(&id))
+                    } else {
+                        None
+                    };
                     match dispatch(cmd, &mut permit, &human, &control, &input, &url).await {
                         Ok(()) => ok = true,
                         Err(e) => unknown = e.to_string() == "INPUT_ACK_UNKNOWN",
+                    }
+                    if permit.is_none() {
+                        human_activity = None;
+                    } else if human_activity.is_none() {
+                        human_activity = takeover;
                     }
                     if ok && change && permit.is_some() {
                         ensure!(

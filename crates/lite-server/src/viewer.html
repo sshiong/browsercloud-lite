@@ -410,7 +410,7 @@ function select(id){
   disconnect(); sid=id; list(); render(); error()
   $('hint').textContent=id?'等待远程画面…':'选择一个浏览器，或新建独立会话'
   if(!id)return
-  const fps=$('fps').value, qual=$('qual').value
+  const fps=document.hidden?'2':$('fps').value, qual=$('qual').value
   const qs='format=jpeg'+(fps?'&fps='+fps:'')+(qual!=='auto'?'&quality='+qual:'')
   const url=new URL(api+'/'+encodeURIComponent(id)+'/screen?'+qs,location.href)
   url.protocol=location.protocol==='https:'?'wss:':'ws:'
@@ -428,7 +428,17 @@ function select(id){
         if(e.status===401||e.status===403){clearTimeout(retry);token='';select('');$('gate').showModal()}
       })
     }
-    retry=setTimeout(()=>token&&sid===id&&select(id),wait)
+    const g=generation
+    retry=setTimeout(async()=>{
+      if(!token||sid!==id||generation!==g)return
+      try{await refresh()}catch{}
+      if(!token||sid!==id||generation!==g)return
+      if(sessions.some(s=>s.sessionId===id&&s.state==='HIBERNATED')){
+        error('会话已休眠，点击重连唤醒')
+        return
+      }
+      select(id)
+    },wait)
   }
   ws.onmessage=e=>{
     if(ws!==socket)return
@@ -529,7 +539,11 @@ $('zval').onclick=()=>resetZoom()
 for(const btn of document.querySelectorAll('[data-step]'))btn.onclick=()=>action('history',{delta:Number(btn.dataset.step)})
 $('toggle').onclick=()=>action(held?'release':'takeover')
 $('add').onclick=()=>action('open_tab')
-$('fps').onchange=()=>{if(socket?.readyState===1)send('stream',{fps:Number($('fps').value)||0})}
+function syncFps(){
+  if(socket?.readyState===1)send('stream',{fps:document.hidden&&!held?2:(Number($('fps').value)||0)})
+}
+$('fps').onchange=syncFps
+document.addEventListener('visibilitychange',syncFps)
 $('qual').onchange=()=>{
   if(socket?.readyState!==1)return
   const q=$('qual').value

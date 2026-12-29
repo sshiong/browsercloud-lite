@@ -60,9 +60,9 @@ async def test(c):
 
         await asyncio.gather(pump(reader, sender, False), pump(upstream, writer, True))
 
-    def stream(params, port=None):
+    def stream(params, port=None, fps=60):
         return connect(
-            f"wss://127.0.0.1:{port or c.ports['A']}{fleet.API}/{sid}/screen?format=jpeg&fps=60"
+            f"wss://127.0.0.1:{port or c.ports['A']}{fleet.API}/{sid}/screen?format=jpeg&fps={fps}"
             + params,
             additional_headers=c.headers("A"),
             ssl=fleet.context(c.env["A"]["LITE_FLEET_A_CERT"]),
@@ -87,9 +87,16 @@ async def test(c):
         return {
             "fps": round(len(sizes) / (time.monotonic() - start), 1),
             "bytes": statistics.median(sizes),
+            "jpeg_Bps":round(sum(sizes)/(time.monotonic()-start)),
             "size": Image.open(io.BytesIO(data)).size,
         }
 
+    if os.getenv("FPS_MATRIX"):
+        for fps in (5,15,30,60):
+            async with stream("", fps=fps) as ws:
+                print(json.dumps(dict(requested=fps, **await measure(ws))),flush=True)
+            await asyncio.sleep(.25)
+        return
     if os.getenv("LIMIT_LINK"):
         async with await asyncio.start_server(relay, "127.0.0.1", 0) as proxy:
             port = proxy.sockets[0].getsockname()[1]
