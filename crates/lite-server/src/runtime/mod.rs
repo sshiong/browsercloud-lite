@@ -2,6 +2,7 @@
 
 mod actions;
 pub(crate) mod files;
+mod history;
 pub(crate) mod migration;
 mod network_policy;
 mod profiles;
@@ -293,7 +294,7 @@ struct LiveSessionState {
     runtime_key: String,
     cdp_endpoint: String,
     input: Arc<CdpDesktopInput>,
-    last_states: Vec<Arc<CurrentState>>,
+    last_states: history::History,
     warm_handoff: Option<(PathBuf, PathBuf, PathBuf)>,
     egress_guard: Option<EgressGuardHandle>,
 }
@@ -1471,7 +1472,7 @@ impl LiteRuntime {
                         runtime_key,
                         cdp_endpoint,
                         input,
-                        last_states: Vec::new(),
+                        last_states: Default::default(),
                         warm_handoff,
                         egress_guard,
                     },
@@ -1566,16 +1567,9 @@ impl LiteRuntime {
             }
         };
 
-        let mut live = self.live.lock().await;
-        if let Some(entry) = live.get_mut(session_id) {
-            entry
-                .last_states
-                .retain(|old| old.state_version != state.state_version);
-            entry.last_states.push(state.clone());
-            if entry.last_states.len() > 8 {
-                let drop_count = entry.last_states.len() - 8;
-                entry.last_states.drain(0..drop_count);
-            }
+        let bytes = history::owned_bytes(&state);
+        if let Some(entry) = self.live.lock().await.get_mut(session_id) {
+            entry.last_states.push(state.clone(), bytes);
         }
         Ok((state, ws))
     }

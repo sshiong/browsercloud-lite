@@ -662,6 +662,10 @@ async fn mcp(State(f): State<Arc<Fleet>>, Json(req): Json<Value>) -> Response {
             };
             if name == "browser_screenshot" && !failed {
                 json!({"content":[{"type":"image","mimeType":"image/png","data":v["pngBase64"]}],"structuredContent":v["meta"]})
+            } else if !failed {
+                let mut reply = crate::mcp::tool_payload(v, &req["params"]["_meta"]);
+                reply["isError"] = json!(false);
+                reply
             } else {
                 json!({"isError":failed,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
             }

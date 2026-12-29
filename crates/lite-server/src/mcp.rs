@@ -72,7 +72,7 @@ pub(crate) async fn handle_mcp(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match dispatch_mcp_tool(&rt, &caller, name, arguments).await {
+            match dispatch_mcp_tool(&rt, &caller, name, arguments, &req.params["_meta"]).await {
                 Ok(content) => Json(rpc_ok(req.id, content)).into_response(),
                 Err(error) => Json(rpc_ok(
                     req.id,
@@ -89,11 +89,9 @@ pub(crate) async fn handle_mcp(
 }
 
 fn rpc_ok(id: Option<Value>, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id.unwrap_or(Value::Null),
-        "result": result,
-    })
+    let mut reply = json!({"jsonrpc":"2.0","id":id});
+    reply["result"] = result;
+    reply
 }
 
 fn rpc_error(id: Option<Value>, code: i64, message: &str) -> Value {
@@ -104,21 +102,26 @@ fn rpc_error(id: Option<Value>, code: i64, message: &str) -> Value {
     })
 }
 
+pub(crate) fn tool_payload(payload: Value, meta: &Value) -> Value {
+    let mode = meta["browsercloud.dev/result"].as_str();
+    let mut result = json!({"content":[]});
+    if mode != Some("structured") {
+        result["content"] = json!([{"type":"text","text":payload.to_string()}]);
+    }
+    if mode != Some("text") {
+        result["structuredContent"] = payload;
+    }
+    result
+}
+
 async fn dispatch_mcp_tool(
     rt: &Arc<LiteRuntime>,
     caller: &AgentTokenRecord,
     name: &str,
     args: Value,
+    meta: &Value,
 ) -> anyhow::Result<Value> {
-    let json_text = |payload: Value| -> Value {
-        json!({
-            "content": [{
-                "type": "text",
-                "text": serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned()),
-            }],
-            "structuredContent": payload,
-        })
-    };
+    let json_text = |v| tool_payload(v, meta);
     let require_session_id = |v: &Value| -> anyhow::Result<String> {
         v.get("session_id")
             .and_then(Value::as_str)
