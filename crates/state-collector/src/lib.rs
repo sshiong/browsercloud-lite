@@ -2573,23 +2573,9 @@ impl CdpStateCollector {
             "#,
             include_str!("dom_path.js"),
             r#"
-            let found = null;
-            const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot.querySelectorAll('*');
-              for (const element of elements) {
-                const candidate = `${prefix}${pathFor(element)}`;
-                if (candidate === expected) { found = element; return true; }
-                if (element.shadowRoot && walk(element.shadowRoot, `${candidate}>>>`)) return true;
-                if (element.tagName === 'IFRAME') {
-                  try {
-                    if (element.contentDocument?.documentElement
-                        && walk(element.contentDocument, `${candidate}::frame::`)) return true;
-                  } catch (_) {}
-                }
-              }
-              return false;
-            };
-            walk(document);
+            "#,
+            include_str!("dom_lookup.js"),
+            r#"
             if (!found) return false;
             found.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
             return true;
@@ -2645,23 +2631,7 @@ impl CdpStateCollector {
             const query = String(__QUERY__ || '').trim();
             const lowerQuery = query.toLowerCase();
             "#, include_str!("dom_path.js"), r#"
-            let found = null;
-            const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot.querySelectorAll('*');
-              for (const element of elements) {
-                const candidate = `${prefix}${pathFor(element)}`;
-                if (candidate === expected) { found = element; return true; }
-                if (element.shadowRoot && walk(element.shadowRoot, `${candidate}>>>`)) return true;
-                if (element.tagName === 'IFRAME') {
-                  try {
-                    if (element.contentDocument?.documentElement
-                        && walk(element.contentDocument, `${candidate}::frame::`)) return true;
-                  } catch (_) {}
-                }
-              }
-              return false;
-            };
-            walk(document);
+            "#, include_str!("dom_lookup.js"), r#"
             if (!found) return { status: 'NOT_FOUND' };
             if (found.tagName === 'SELECT') {
               const options = Array.from(found.options || []).filter((o) => !o.disabled);
@@ -2926,23 +2896,9 @@ impl CdpStateCollector {
             "#,
             include_str!("dom_path.js"),
             r#"
-            let found = null;
-            const walk = (walkRoot, prefix = '') => {
-              const elements = walkRoot.querySelectorAll('*');
-              for (const element of elements) {
-                const candidate = `${prefix}${pathFor(element)}`;
-                if (candidate === expected) { found = element; return true; }
-                if (element.shadowRoot && walk(element.shadowRoot, `${candidate}>>>`)) return true;
-                if (element.tagName === 'IFRAME') {
-                  try {
-                    if (element.contentDocument?.documentElement
-                        && walk(element.contentDocument, `${candidate}::frame::`)) return true;
-                  } catch (_) { /* cross-origin frames are not structured targets */ }
-                }
-              }
-              return false;
-            };
-            walk(document);
+            "#,
+            include_str!("dom_lookup.js"),
+            r#"
             return found;
           })()
         "#

@@ -367,9 +367,9 @@ impl CdpStateCollector {
                   && !control.disabled && !sensitiveFor(control);
               };
               const walk = (walkRoot, frameId = 'main', offsetX = 0, offsetY = 0, prefix = '') => {
-                const elements = walkRoot.querySelectorAll('*');
-                for (let i = walkRoot.nodeType === 1 ? -1 : 0; i < elements.length; i++) {
-                  const element = i < 0 ? walkRoot : elements[i];
+                const walker = document.createTreeWalker(walkRoot, NodeFilter.SHOW_ELEMENT);
+                for (let element = walkRoot.nodeType === 1 ? walkRoot : walker.nextNode();
+                     element; element = walker.nextNode()) {
                   const isCandidate = candidates.length <= budget && interactiveCandidate(element);
                   const isContainer = !!element.shadowRoot || element.tagName === 'IFRAME';
                   if (!isCandidate && !isContainer) continue;
