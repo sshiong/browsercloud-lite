@@ -100,6 +100,8 @@ def call(path, data=None, status=200, auth=None, method=None):
 
 
 def create(**params):
+    if stage == "hot":
+        params["isolation_mode"] = os.getenv("TEST_ISOLATION", "process")
     if stage in ("context", "context_crash", "context_idle"):
         params["isolation_mode"] = "context"
     t = time.monotonic()
@@ -225,7 +227,16 @@ def test():
             check=True,
         )
         return
-    if stage in ("failure", "context", "churn", "soak", "turns", "multi", "waits"):
+    if stage in (
+        "failure",
+        "context",
+        "churn",
+        "soak",
+        "turns",
+        "multi",
+        "waits",
+        "hot",
+    ):
         import statistics
 
         def counters():
@@ -389,6 +400,41 @@ def test():
                 observe(create())
                 if i in (2, 4, 8):
                     results[i] = usage()
+        elif stage == "hot":
+            results["mode"] = os.getenv("TEST_ISOLATION", "process")
+            for _ in range(4):
+                call(s + "/turn", {})
+            before = counters()
+            samples = []
+            for _ in range(300):
+                t = time.perf_counter()
+                reply = call(s + "/turn", {"brief": True})
+                samples.append(1000 * (time.perf_counter() - t))
+                assert reply["title"] == "fixture" and reply["full"]
+            change = {
+                key: value - before[key]
+                for key, value in counters().items()
+                if key.endswith("_total") and key in before
+            }
+            results["ms"] = [round(sorted(samples)[i], 3) for i in (149, 284, 296)]
+            results["cdp_calls"] = change["snapshot_cdp_total"]
+            results["probe_bytes"] = change.get("probe_request_bytes_total")
+            results["collect_us"] = change["collect_us_total"]
+            assert change["full_collect_total"] == 300
+            if results["probe_bytes"] is not None:
+                assert 0 < results["probe_bytes"] < 300 * 512
+            # The handle must not retain an old document or the input geometry.
+            call(
+                s + "/act",
+                dict(
+                    action="click", target=target(observe(s), "button"), duration_ms=0
+                ),
+            )
+            assert "click:" in call(s + "/turn", {"brief": True})["title"]
+            call(s + "/navigate", dict(url=origin + "/fresh"))
+            for _ in range(4):
+                assert call(s + "/turn", {"brief": True})["title"] == "restored"
+            results["after"] = usage()
         elif stage == "turns":
             ms = []
             before = counters()

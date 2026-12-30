@@ -4,6 +4,7 @@ import http.client
 import http.server
 import json
 import math
+import os
 import statistics
 import sys
 import threading
@@ -44,12 +45,14 @@ def main():
 
     assert call("/healthz")[0]["status"] == "UP"
     report = dict(health_ms=stats([call("/healthz")[1] for _ in range(count)]), n=count)
+    report["page_delay_ms"] = 0 if os.getenv("SYNC_FIXTURE") == "1" else 45
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), agent.Site) as site:
         threading.Thread(target=site.serve_forever, daemon=True).start()
         try:
             session, ms, _ = call(
                 agent.API,
                 dict(
+                    isolation_mode=os.getenv("TEST_ISOLATION", "process"),
                     start_url=f"http://127.0.0.1:{site.server_port}",
                     allowed_private_hosts=["127.0.0.1"],
                 ),

@@ -41,6 +41,13 @@ other.onclick=()=>document.title="wrong";
 )
 
 
+if os.getenv("SYNC_FIXTURE") == "1":
+    PAGE = PAGE.replace(
+        b"setTimeout(()=>{document.title", b"(()=>{document.title"
+    ).replace(b"},45);", b"})();")
+    assert b"setTimeout" not in PAGE
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
