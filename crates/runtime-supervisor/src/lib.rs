@@ -858,7 +858,10 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                 }
             }
         }
-        if spec.runtime_build_id != "lite-import-v1" {
+        // A shared host creates its first page explicitly in a disposable
+        // BrowserContext. No default-profile renderer or session restore is needed.
+        let context_host = spec.runtime_build_id == "lite-context-v1";
+        if !context_host && spec.runtime_build_id != "lite-import-v1" {
             command.arg("--restore-last-session");
         }
         command
@@ -969,10 +972,14 @@ impl RuntimeSupervisor for ChromiumRuntimeSupervisor {
                 command.arg("--headless=new");
                 // Standalone headless shell may expose CDP with no initial page.
                 // Leave regular Chromium's profile and tab restoration untouched.
-                if matches!(
-                    self.chromium_binary.file_name().and_then(|n| n.to_str()),
-                    Some("chrome-headless-shell" | "headless_shell" | "chromium-headless-shell")
-                ) {
+                if !context_host
+                    && matches!(
+                        self.chromium_binary.file_name().and_then(|n| n.to_str()),
+                        Some(
+                            "chrome-headless-shell" | "headless_shell" | "chromium-headless-shell"
+                        )
+                    )
+                {
                     command.arg("about:blank");
                 }
             }
