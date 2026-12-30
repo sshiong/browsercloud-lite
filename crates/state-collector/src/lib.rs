@@ -586,7 +586,13 @@ struct EvaluatedTarget {
 
 type SnapshotSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-type SnapshotPool = Arc<Mutex<HashMap<String, (String, SnapshotSocket)>>>;
+// Chrome remote objects are valid only on the issuing CDP socket and document.
+#[derive(Default)]
+struct Probe {
+    document: String,
+    object: Option<String>,
+}
+type SnapshotPool = Arc<Mutex<HashMap<String, (String, SnapshotSocket, Probe)>>>;
 
 /// 基于真实 Chrome DevTools Protocol 的基础 State Collector。
 ///
@@ -594,6 +600,7 @@ type SnapshotPool = Arc<Mutex<HashMap<String, (String, SnapshotSocket)>>>;
 #[derive(Clone, Default)]
 pub struct CdpStateCollector {
     snapshot_pool: SnapshotPool,
+    discovery: Arc<Mutex<HashMap<String, (String, SnapshotSocket)>>>,
     tab_cache: Arc<Mutex<HashMap<String, (std::time::Instant, TabSnapshot)>>>,
     endpoints: Arc<RwLock<HashMap<String, String>>>,
     cursors: Arc<Mutex<HashMap<String, CollectorCursor>>>,
@@ -777,6 +784,7 @@ impl CdpStateCollector {
 
     pub async fn unregister_runtime(&self, session_id: &str) {
         self.endpoints.write().await.remove(session_id);
+        self.discovery.lock().await.remove(session_id);
         self.invalidate_tab_cache(session_id).await;
         if let Some(cursor) = self.cursors.lock().await.get_mut(session_id) {
             // State Version must remain monotonic across Browser generations. Clearing the page
@@ -1087,13 +1095,106 @@ impl CdpStateCollector {
         )
     }
 
+    // On a shared browser /json/list has no context IDs. Reuse a browser
+    // connection but query membership afresh for every input and observation.
+    async fn scoped_pages(
+        &self,
+        id: &str,
+        endpoint: &str,
+        base: &str,
+        context: &str,
+    ) -> anyhow::Result<Vec<CdpTarget>> {
+        let cached = self
+            .discovery
+            .lock()
+            .await
+            .remove(id)
+            .filter(|(key, _)| key == endpoint);
+        let end = tokio::time::Instant::now() + Duration::from_secs(2);
+        let result = tokio::time::timeout_at(end, async {
+            let mut socket = match cached {
+                Some((_, socket)) => socket,
+                None => {
+                    let url = Self::browser_websocket(base).await?;
+                    Self::require_loopback_websocket(&url)?;
+                    connect_ws(&url).await?.0
+                }
+            };
+            socket
+                .send(Message::Text(
+                    r#"{"id":401,"method":"Target.getTargets"}"#.to_owned(),
+                ))
+                .await?;
+            let value = Self::wait_cdp_reply(&mut socket, 401, "Target.getTargets", end).await?;
+            let infos = value["targetInfos"]
+                .as_array()
+                .context("CONTEXT_DISCOVERY_FAILED")?;
+            let mut pages = Vec::new();
+            for info in infos
+                .iter()
+                .filter(|t| t["type"] == "page" && t["browserContextId"] == context)
+            {
+                let target = info["targetId"]
+                    .as_str()
+                    .filter(|t| {
+                        !t.is_empty() && t.len() <= 128 && t.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .context("INVALID_PAGE_TARGET")?;
+                pages.push(CdpTarget {
+                    id: target.to_owned(),
+                    target_type: "page".into(),
+                    url: info["url"].as_str().unwrap_or_default().into(),
+                    title: info["title"].as_str().unwrap_or_default().into(),
+                    web_socket_debugger_url: Some(format!(
+                        "{}/devtools/page/{target}",
+                        base.replacen("http:", "ws:", 1)
+                    )),
+                });
+            }
+            Ok::<_, anyhow::Error>((socket, pages))
+        })
+        .await;
+        // Preserve the existing /json/list ordering for multi-tab sessions.
+        // Failed reads discard the connection, never retry a side effect.
+        if let Ok(Ok((socket, pages))) = result {
+            let registered = self.endpoints.read().await;
+            anyhow::ensure!(
+                registered.get(id).is_some_and(|key| key == endpoint),
+                "SESSION_CHANGED"
+            );
+            self.discovery
+                .lock()
+                .await
+                .insert(id.to_owned(), (endpoint.to_owned(), socket));
+            drop(registered);
+            if pages.len() == 1 {
+                return Ok(pages);
+            }
+            // No second getTargets or browser handshake for the ordered list.
+            let mut ordered: Vec<CdpTarget> = Self::http_client()?
+                .get(format!("{base}/json/list"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            ordered.retain(|tab| tab.target_type == "page" && pages.iter().any(|p| p.id == tab.id));
+            return Ok(ordered);
+        }
+        Self::list_targets(endpoint).await
+    }
+
     pub async fn tab_snapshot(&self, session_id: &str) -> anyhow::Result<TabSnapshot> {
         let endpoint = self.endpoint(session_id).await?;
-        let page_targets = Self::list_targets(&endpoint)
-            .await?
-            .into_iter()
-            .filter(|target| target.target_type == "page")
-            .collect::<Vec<_>>();
+        let page_targets = if let Some((base, context)) = endpoint.split_once('#') {
+            self.scoped_pages(session_id, &endpoint, base, context)
+                .await?
+        } else {
+            Self::list_targets(&endpoint).await?
+        }
+        .into_iter()
+        .filter(|target| target.target_type == "page")
+        .collect::<Vec<_>>();
         anyhow::ensure!(!page_targets.is_empty(), "CDP has no page target");
         anyhow::ensure!(
             page_targets.len() <= 100,
@@ -4429,6 +4530,10 @@ fn page_stability_hash_bucket(page_stability: &PageStability) -> [u8; 4] {
     ]
 }
 
+static PROBE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn probe_request_bytes() -> u64 {
+    PROBE_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
 static COUNT_CDP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn snapshot_requests() -> u64 {
     COUNT_CDP.load(std::sync::atomic::Ordering::Relaxed)

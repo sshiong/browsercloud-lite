@@ -26,7 +26,7 @@ impl CdpStateCollector {
         let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(websocket_url))
             .await
             .map_err(|_| anyhow::anyhow!("CDP websocket connection timed out"))??;
-        Self::read_snapshot(&mut socket, root_selector).await
+        Self::read_snapshot(&mut socket, root_selector, None).await
     }
 
     // A checked-out socket is returned only after both document identity checks.
@@ -36,7 +36,7 @@ impl CdpStateCollector {
     pub async fn page_hint(&self, id: &str) -> Option<(String, String)> {
         let lock = self.collection_lock(id).await.ok()?;
         let _guard = lock.try_lock().ok()?;
-        let (target, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
+        let (target, mut socket, probe) = self.snapshot_pool.lock().await.remove(id)?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
         COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::time::timeout_at(
@@ -62,7 +62,7 @@ impl CdpStateCollector {
             self.snapshot_pool
                 .lock()
                 .await
-                .insert(id.to_owned(), (target, socket));
+                .insert(id.to_owned(), (target, socket, probe));
             return match val {
                 Some(serde_json::Value::Array(mut items)) if items.len() == 2 => {
                     let url = match items.pop()? {
@@ -86,7 +86,7 @@ impl CdpStateCollector {
     pub async fn title_changed(&self, id: &str, previous: &str) -> Option<bool> {
         let lock = self.collection_lock(id).await.ok()?;
         let _guard = lock.try_lock().ok()?;
-        let (url, mut socket) = self.snapshot_pool.lock().await.remove(id)?;
+        let (url, mut socket, probe) = self.snapshot_pool.lock().await.remove(id)?;
         let end = tokio::time::Instant::now() + Duration::from_millis(90);
         let (_, frame) = Self::query_document_frame(&mut socket, 9, end).await.ok()?;
         let mut world = None;
@@ -125,7 +125,7 @@ impl CdpStateCollector {
                 self.snapshot_pool
                     .lock()
                     .await
-                    .insert(id.to_owned(), (url, socket));
+                    .insert(id.to_owned(), (url, socket, probe));
                 return Some(changed);
             }
         }
@@ -142,13 +142,13 @@ impl CdpStateCollector {
         url: &str,
     ) -> anyhow::Result<EvaluatedPageState> {
         let cached = self.snapshot_pool.lock().await.remove(id);
-        if let Some((target, mut socket)) = cached.filter(|(target, _)| target == url) {
-            match Self::read_snapshot(&mut socket, None).await {
+        if let Some((target, mut socket, mut probe)) = cached.filter(|(target, ..)| target == url) {
+            match Self::read_snapshot(&mut socket, None, Some(&mut probe)).await {
                 Ok(page) => {
                     self.snapshot_pool
                         .lock()
                         .await
-                        .insert(id.to_owned(), (target, socket));
+                        .insert(id.to_owned(), (target, socket, probe));
                     return Ok(page);
                 }
                 Err(e) if snapshot_failure_reason(&e) != "DOCUMENT_CHANGED" => {}
@@ -156,20 +156,21 @@ impl CdpStateCollector {
             }
         }
         let (mut socket, _) = timeout(Duration::from_secs(3), connect_ws(url)).await??;
-        let page = Self::read_snapshot(&mut socket, None).await?;
+        let mut probe = Probe::default();
+        let page = Self::read_snapshot(&mut socket, None, Some(&mut probe)).await?;
         self.snapshot_pool
             .lock()
             .await
-            .insert(id.to_owned(), (url.to_owned(), socket));
+            .insert(id.to_owned(), (url.to_owned(), socket, probe));
         Ok(page)
     }
 
-    pub(super) fn snapshot_request(root_selector: Option<&str>) -> String {
-        let requested_root = serde_json::to_string(&root_selector).expect("string or null");
-        let expression = concat!(r#"
+    fn probe_body() -> &'static str {
+        concat!(
+            r#"
             (() => {
               const requestedRoot = __REQUESTED_ROOT__;
-              const budget = __BUDGET__;
+
               const selector = [
                 'a[href]', 'button', 'input', 'select', 'textarea', 'summary', 'label[for]',
                 '[contenteditable]:not([contenteditable="false"])',
@@ -334,7 +335,9 @@ impl CdpStateCollector {
                 }
                 return null;
               };
-              "#, include_str!("dom_path.js"), r#"
+              "#,
+            include_str!("dom_path.js"),
+            r#"
               const visibilityFor = (element, rect, frameOffsetX, frameOffsetY) => {
                 let current = element;
                 let reason = null;
@@ -484,7 +487,7 @@ impl CdpStateCollector {
               // A receiver check needs geometry only for the target and
               // possible ambiguity witnesses. Keep all matches for Rust to
               // apply the same semantic, visibility and actionability fences.
-              const receiverPath = null;
+
               let subset = candidates.slice(0, budget);
               if (receiverPath !== null) {
                 const hit = subset.find(c => c.path === receiverPath);
@@ -574,8 +577,21 @@ impl CdpStateCollector {
                 documentFocused: document.hasFocus()
               };
             })()
-        "#)
-        .replace("__BUDGET__",if EXTENDED_SCAN.try_with(|_|()).is_ok() {"4096"}else{"200"}).replace("__REQUESTED_ROOT__", &requested_root);
+        "#
+        )
+    }
+
+    fn direct_probe(root_selector: Option<&str>) -> String {
+        let root = serde_json::to_string(&root_selector).expect("selector");
+        let path = RECEIVER_PATH.try_with(Clone::clone).ok();
+        let path = serde_json::to_string(&path).expect("path");
+        let budget = if EXTENDED_SCAN.try_with(|_| ()).is_ok() {
+            4096
+        } else {
+            200
+        };
+        let body = Self::probe_body().replace("__REQUESTED_ROOT__", &root);
+        let expression = format!("((receiverPath,budget)=>{body})({path},{budget})");
         let request = serde_json::json!({
             "id": 1,
             "method": "Runtime.evaluate",
@@ -588,36 +604,77 @@ impl CdpStateCollector {
         request.to_string()
     }
 
+    // Only the function is retained. Every invocation walks the live DOM
+    // between two loader checks. No DOM objects or results are cached.
+    async fn probe_call(
+        socket: &mut SnapshotSocket,
+        probe: &mut Probe,
+        document: &str,
+        end: tokio::time::Instant,
+    ) -> anyhow::Result<Option<String>> {
+        if probe.document.is_empty() {
+            probe.document = document.to_owned();
+            return Ok(None);
+        }
+        // Reopen on document rotation, dropping all remote handles with the socket.
+        anyhow::ensure!(probe.document == document, "SNAPSHOT_SOCKET_ROTATED");
+        if probe.object.is_none() {
+            static INSTALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let install = INSTALL.get_or_init(|| {
+                let body = Self::probe_body().replace("__REQUESTED_ROOT__", "null");
+                serde_json::json!({"id":5,"method":"Runtime.evaluate","params":{
+                    "expression":format!("((receiverPath,budget)=>{body})")
+                }})
+                .to_string()
+            });
+            COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            PROBE_BYTES.fetch_add(install.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::timeout_at(end, socket.send(Message::Text(install.clone()))).await??;
+            let result = Self::wait_cdp_reply(socket, 5, "Runtime.evaluate", end).await?;
+            anyhow::ensure!(
+                result["result"]["type"] == "function",
+                "PROBE_INSTALL_FAILED"
+            );
+            probe.object = Some(
+                result["result"]["objectId"]
+                    .as_str()
+                    .context("PROBE_UNAVAILABLE")?
+                    .to_owned(),
+            );
+        }
+        let path = RECEIVER_PATH.try_with(Clone::clone).ok();
+        let mut params = serde_json::json!({
+            "objectId":probe.object,"functionDeclaration":"function(){return this(null,200)}",
+            "returnByValue":true
+        });
+        if path.is_some() || EXTENDED_SCAN.try_with(|_| ()).is_ok() {
+            let budget = if EXTENDED_SCAN.try_with(|_| ()).is_ok() {
+                4096
+            } else {
+                200
+            };
+            params["functionDeclaration"] = "function(p,n){return this(p,n)}".into();
+            params["arguments"] = serde_json::json!([{"value":path},{"value":budget}]);
+        }
+        Ok(Some(
+            serde_json::json!({"id":1,"method":"Runtime.callFunctionOn","params":params})
+                .to_string(),
+        ))
+    }
+
     pub(super) async fn read_snapshot(
         socket: &mut SnapshotSocket,
         root_selector: Option<&str>,
+        probe: Option<&mut Probe>,
     ) -> anyhow::Result<EvaluatedPageState> {
-        static FULL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let payload = if root_selector.is_none() {
-            static EXTENDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            let cache = if EXTENDED_SCAN.try_with(|_| ()).is_ok() {
-                &EXTENDED
-            } else {
-                &FULL
-            };
-            let template = cache.get_or_init(|| Self::snapshot_request(None));
-            RECEIVER_PATH
-                .try_with(|path| {
-                    // The path is a JS string literal inside a JSON string.
-                    let literal = serde_json::to_string(path).expect("path");
-                    let encoded = serde_json::to_string(&literal).expect("literal");
-                    template.replacen(
-                        "const receiverPath = null;",
-                        &format!("const receiverPath = {};", &encoded[1..encoded.len() - 1]),
-                        1,
-                    )
-                })
-                .unwrap_or_else(|_| template.clone())
-        } else {
-            Self::snapshot_request(root_selector)
-        };
         let response_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let document_identity = Self::query_document_identity(socket, 3, response_deadline).await?;
+        let payload = match probe {
+            Some(p) => Self::probe_call(socket, p, &document_identity, response_deadline).await?,
+            None => None,
+        }
+        .unwrap_or_else(|| Self::direct_probe(root_selector));
+        PROBE_BYTES.fetch_add(payload.len() as u64, std::sync::atomic::Ordering::Relaxed);
         COUNT_CDP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::time::timeout_at(response_deadline, socket.send(Message::Text(payload)))
             .await

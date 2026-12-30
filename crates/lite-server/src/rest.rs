@@ -191,7 +191,7 @@ async fn metrics_prometheus(State(rt): State<Arc<LiteRuntime>>) -> Response {
         level,
         rt.events.total_published(),
     );
-    body.push_str(&format!("browsercloud_lite_sqlite_changed_rows_total {}\nbrowsercloud_lite_async_tasks {}\nbrowsercloud_lite_snapshot_cdp_total {}\nbrowsercloud_lite_input_cdp_total {}\n",rt.store.changed_rows(),tokio::runtime::Handle::current().metrics().num_alive_tasks(),state_collector::snapshot_requests(),input_sandbox::input_requests()));
+    body.push_str(&format!("browsercloud_lite_sqlite_changed_rows_total {}\nbrowsercloud_lite_async_tasks {}\nbrowsercloud_lite_probe_request_bytes_total {}\nbrowsercloud_lite_snapshot_cdp_total {}\nbrowsercloud_lite_input_cdp_total {}\n",rt.store.changed_rows(),tokio::runtime::Handle::current().metrics().num_alive_tasks(),state_collector::probe_request_bytes(),state_collector::snapshot_requests(),input_sandbox::input_requests()));
     (
         StatusCode::OK,
         [(
