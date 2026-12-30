@@ -1,5 +1,7 @@
 # 无头临时会话与输入延迟
 
+[最新实测与复现方法](hot.md) 覆盖重复观察、输入等待和共享进程内存。
+
 ## 选择运行模式
 
 REST `POST /api/v1/lite/sessions` 和 MCP `browser_create` 接受以下参数。Rust SDK 使用 `client.open_context(options).await?`，操作和关闭沿用 Session 接口。

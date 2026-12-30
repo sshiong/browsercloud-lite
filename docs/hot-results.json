@@ -1,0 +1,1787 @@
+{
+  "9a342fe": {
+    "process": {
+      "observe": {
+        "stage": "hot",
+        "build": "prior",
+        "headed": false,
+        "shell_restore": "allowlisted GET",
+        "health": "UP",
+        "create_ms": [
+          171.3
+        ],
+        "storage": [
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              1460
+            ],
+            "tasks": 14
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              2805
+            ],
+            "tasks": 14
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              2805
+            ],
+            "tasks": 14
+          }
+        ],
+        "initial": [
+          12400,
+          3.2,
+          4,
+          251056,
+          36.4
+        ],
+        "mode": "process",
+        "ms": [
+          1.721,
+          2.052,
+          2.205
+        ],
+        "cdp_calls": 900,
+        "probe_bytes": null,
+        "collect_us": 391731,
+        "after": [
+          12992,
+          15.7,
+          4,
+          294912,
+          65.6
+        ],
+        "passed": true,
+        "seconds": 1.02
+      },
+      "delayed": {
+        "health_ms": [
+          0.13,
+          0.19
+        ],
+        "n": 50,
+        "page_delay_ms": 45,
+        "create_ms": 160.69,
+        "tree_tokens": 6315,
+        "full_tokens": 909,
+        "brief_tokens": 753,
+        "filtered_tokens": 76,
+        "normal_ms": [
+          74.73,
+          76.09
+        ],
+        "normal_diff_tokens": [
+          72.0,
+          76
+        ],
+        "brief_ms": [
+          75.11,
+          76.12
+        ],
+        "brief_diff_tokens": [
+          58.0,
+          62
+        ]
+      },
+      "sync": {
+        "health_ms": [
+          0.12,
+          0.16
+        ],
+        "n": 50,
+        "page_delay_ms": 0,
+        "create_ms": 137.76,
+        "tree_tokens": 6308,
+        "full_tokens": 905,
+        "brief_tokens": 749,
+        "filtered_tokens": 75,
+        "normal_ms": [
+          33.27,
+          34.22
+        ],
+        "normal_diff_tokens": [
+          72.0,
+          76
+        ],
+        "brief_ms": [
+          33.22,
+          34.28
+        ],
+        "brief_diff_tokens": [
+          58.5,
+          62
+        ]
+      }
+    },
+    "context": {
+      "observe": {
+        "stage": "hot",
+        "build": "prior",
+        "headed": false,
+        "shell_restore": "allowlisted GET",
+        "health": "UP",
+        "create_ms": [
+          172.6
+        ],
+        "storage": [
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          }
+        ],
+        "initial": [
+          12352,
+          4.3,
+          5,
+          344864,
+          12.7
+        ],
+        "mode": "context",
+        "ms": [
+          2.581,
+          3.067,
+          3.34
+        ],
+        "cdp_calls": 900,
+        "probe_bytes": null,
+        "collect_us": 612214,
+        "after": [
+          12928,
+          17.5,
+          5,
+          366496,
+          62.1
+        ],
+        "passed": true,
+        "seconds": 1.24
+      },
+      "delayed": {
+        "health_ms": [
+          0.16,
+          0.24
+        ],
+        "n": 50,
+        "page_delay_ms": 45,
+        "create_ms": 175.41,
+        "tree_tokens": 6278,
+        "full_tokens": 901,
+        "brief_tokens": 745,
+        "filtered_tokens": 72,
+        "normal_ms": [
+          74.85,
+          82.04
+        ],
+        "normal_diff_tokens": [
+          73.0,
+          74
+        ],
+        "brief_ms": [
+          74.93,
+          76.15
+        ],
+        "brief_diff_tokens": [
+          59.0,
+          62
+        ]
+      },
+      "sync": {
+        "health_ms": [
+          0.13,
+          0.18
+        ],
+        "n": 50,
+        "page_delay_ms": 0,
+        "create_ms": 188.12,
+        "tree_tokens": 6297,
+        "full_tokens": 905,
+        "brief_tokens": 749,
+        "filtered_tokens": 76,
+        "normal_ms": [
+          33.04,
+          34.11
+        ],
+        "normal_diff_tokens": [
+          72.5,
+          75
+        ],
+        "brief_ms": [
+          33.41,
+          34.42
+        ],
+        "brief_diff_tokens": [
+          58.5,
+          61
+        ]
+      }
+    },
+    "cpu": {
+      "idle_rss_kib": 9936,
+      "tree_batch": {
+        "samples": 100,
+        "initial_response_bytes": 37796,
+        "p50_ms": 82.69,
+        "p95_ms": 84.37,
+        "response_bytes_median": 38063.0,
+        "requests": 3,
+        "server_cpu_ms_per_turn": 5.9,
+        "server_rss_kib": 14160
+      },
+      "turn": {
+        "samples": 100,
+        "initial_response_bytes": 2319,
+        "p50_ms": 74.83,
+        "p95_ms": 75.83,
+        "response_bytes_median": 194.0,
+        "requests": 1,
+        "server_cpu_ms_per_turn": 4.3,
+        "server_rss_kib": 14432
+      }
+    }
+  },
+  "1bdb43d": {
+    "process": {
+      "observe": {
+        "stage": "hot",
+        "build": "release",
+        "headed": false,
+        "shell_restore": "allowlisted GET",
+        "health": "UP",
+        "create_ms": [
+          152.6
+        ],
+        "storage": [
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              1460
+            ],
+            "tasks": 14
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              2805
+            ],
+            "tasks": 14
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [
+              2805
+            ],
+            "tasks": 14
+          }
+        ],
+        "initial": [
+          12496,
+          4.4,
+          4,
+          249760,
+          10.5
+        ],
+        "mode": "process",
+        "ms": [
+          1.14,
+          1.451,
+          1.522
+        ],
+        "cdp_calls": 900,
+        "probe_bytes": 50700,
+        "collect_us": 249653,
+        "after": [
+          13152,
+          18.4,
+          4,
+          294128,
+          66.9
+        ],
+        "passed": true,
+        "seconds": 0.74
+      },
+      "delayed": {
+        "health_ms": [
+          0.12,
+          0.17
+        ],
+        "n": 50,
+        "page_delay_ms": 45,
+        "create_ms": 161.83,
+        "tree_tokens": 6325,
+        "full_tokens": 918,
+        "brief_tokens": 762,
+        "filtered_tokens": 75,
+        "normal_ms": [
+          66.54,
+          68.1
+        ],
+        "normal_diff_tokens": [
+          73.0,
+          76
+        ],
+        "brief_ms": [
+          66.61,
+          74.24
+        ],
+        "brief_diff_tokens": [
+          58.0,
+          62
+        ]
+      },
+      "sync": {
+        "health_ms": [
+          0.15,
+          0.26
+        ],
+        "n": 50,
+        "page_delay_ms": 0,
+        "create_ms": 138.21,
+        "tree_tokens": 6277,
+        "full_tokens": 888,
+        "brief_tokens": 732,
+        "filtered_tokens": 73,
+        "normal_ms": [
+          16.79,
+          33.08
+        ],
+        "normal_diff_tokens": [
+          72.0,
+          75
+        ],
+        "brief_ms": [
+          16.82,
+          32.76
+        ],
+        "brief_diff_tokens": [
+          59.0,
+          62
+        ]
+      }
+    },
+    "context": {
+      "observe": {
+        "stage": "hot",
+        "build": "release",
+        "headed": false,
+        "shell_restore": "allowlisted GET",
+        "health": "UP",
+        "create_ms": [
+          179.4
+        ],
+        "storage": [
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          },
+          {
+            "pss_kib": null,
+            "caches_bytes": [],
+            "tasks": 11
+          }
+        ],
+        "initial": [
+          12400,
+          3.9,
+          4,
+          274016,
+          98.5
+        ],
+        "mode": "context",
+        "ms": [
+          1.342,
+          1.616,
+          1.759
+        ],
+        "cdp_calls": 900,
+        "probe_bytes": 51000,
+        "collect_us": 280747,
+        "after": [
+          12944,
+          15.8,
+          4,
+          293344,
+          63.4
+        ],
+        "passed": true,
+        "seconds": 0.86
+      },
+      "delayed": {
+        "health_ms": [
+          0.14,
+          0.21
+        ],
+        "n": 50,
+        "page_delay_ms": 45,
+        "create_ms": 198.29,
+        "tree_tokens": 6280,
+        "full_tokens": 892,
+        "brief_tokens": 736,
+        "filtered_tokens": 73,
+        "normal_ms": [
+          66.68,
+          67.58
+        ],
+        "normal_diff_tokens": [
+          73.0,
+          76
+        ],
+        "brief_ms": [
+          66.5,
+          67.83
+        ],
+        "brief_diff_tokens": [
+          58.0,
+          62
+        ]
+      },
+      "sync": {
+        "health_ms": [
+          0.14,
+          0.26
+        ],
+        "n": 50,
+        "page_delay_ms": 0,
+        "create_ms": 177.66,
+        "tree_tokens": 6291,
+        "full_tokens": 902,
+        "brief_tokens": 746,
+        "filtered_tokens": 72,
+        "normal_ms": [
+          16.61,
+          25.44
+        ],
+        "normal_diff_tokens": [
+          73.0,
+          77
+        ],
+        "brief_ms": [
+          16.54,
+          25.77
+        ],
+        "brief_diff_tokens": [
+          58.0,
+          62
+        ]
+      }
+    },
+    "cpu": {
+      "idle_rss_kib": 9904,
+      "tree_batch": {
+        "samples": 100,
+        "initial_response_bytes": 37796,
+        "p50_ms": 75.22,
+        "p95_ms": 82.26,
+        "response_bytes_median": 38063.0,
+        "requests": 3,
+        "server_cpu_ms_per_turn": 5.9,
+        "server_rss_kib": 14208
+      },
+      "turn": {
+        "samples": 100,
+        "initial_response_bytes": 2319,
+        "p50_ms": 66.65,
+        "p95_ms": 73.81,
+        "response_bytes_median": 194.0,
+        "requests": 1,
+        "server_cpu_ms_per_turn": 4.2,
+        "server_rss_kib": 14512
+      }
+    }
+  },
+  "context_before": {
+    "stage": "context",
+    "build": "prior",
+    "headed": false,
+    "shell_restore": "allowlisted GET",
+    "health": "UP",
+    "create_ms": [
+      234.6,
+      68.9,
+      71.6,
+      70.2,
+      181.7,
+      77.7,
+      63.7,
+      60.7,
+      68.6
+    ],
+    "storage": [
+      {
+        "pss_kib": null,
+        "caches_bytes": [],
+        "tasks": 11
+      },
+      {
+        "pss_kib": null,
+        "caches_bytes": [],
+        "tasks": 13
+      },
+      {
+        "pss_kib": null,
+        "caches_bytes": [],
+        "tasks": 17
+      },
+      {
+        "pss_kib": null,
+        "caches_bytes": [],
+        "tasks": 29
+      },
+      {
+        "pss_kib": null,
+        "caches_bytes": [],
+        "tasks": 5
+      }
+    ],
+    "initial": [
+      12256,
+      4.1,
+      5,
+      346000,
+      62.6
+    ],
+    "2": [
+      12512,
+      4.7,
+      6,
+      439376,
+      107.3
+    ],
+    "4": [
+      12896,
+      5.8,
+      8,
+      625568,
+      119.0
+    ],
+    "8": [
+      13680,
+      5.6,
+      16,
+      1252048,
+      171.8
+    ],
+    "storage_isolation": true,
+    "foreign_tab_rejected": true,
+    "after": [
+      14544,
+      14.9,
+      0,
+      0,
+      0
+    ],
+    "policy_isolation": true,
+    "passed": true,
+    "seconds": 1.73
+  },
+  "context_suite": [
+    {
+      "stage": "focus",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        129.0
+      ],
+      "hover_ambiguous": true,
+      "passed": true,
+      "seconds": 0.28
+    },
+    {
+      "stage": "region",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        120.0
+      ],
+      "passed": true,
+      "seconds": 0.46
+    },
+    {
+      "stage": "multi",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        142.5,
+        129.7,
+        123.0,
+        126.8,
+        124.8,
+        132.3,
+        135.4,
+        139.8
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460
+          ],
+          "tasks": 14
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460
+          ],
+          "tasks": 21
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 35
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460,
+            1460
+          ],
+          "tasks": 63
+        }
+      ],
+      "initial": [
+        12544,
+        3.7,
+        4,
+        249040,
+        7.1
+      ],
+      "2": [
+        13056,
+        4.1,
+        8,
+        523600,
+        121.1
+      ],
+      "4": [
+        13840,
+        3.9,
+        16,
+        1074064,
+        168.3
+      ],
+      "8": [
+        15312,
+        4.0,
+        32,
+        2174848,
+        219.9
+      ],
+      "after": [
+        15312,
+        4.0,
+        32,
+        2200656,
+        219.9
+      ],
+      "passed": true,
+      "seconds": 1.54
+    },
+    {
+      "stage": "context",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        169.6,
+        66.4,
+        67.5,
+        69.4,
+        169.1,
+        69.1,
+        69.2,
+        68.7,
+        77.3
+      ],
+      "storage": [
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 11
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 13
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 17
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 29
+        },
+        {
+          "pss_kib": null,
+          "caches_bytes": [],
+          "tasks": 5
+        }
+      ],
+      "initial": [
+        12432,
+        4.4,
+        4,
+        274064,
+        98.2
+      ],
+      "2": [
+        12784,
+        4.4,
+        5,
+        368672,
+        98.2
+      ],
+      "4": [
+        13328,
+        4.6,
+        7,
+        555568,
+        104.2
+      ],
+      "8": [
+        14144,
+        4.9,
+        14,
+        1111696,
+        161.7
+      ],
+      "storage_isolation": true,
+      "foreign_tab_rejected": true,
+      "after": [
+        15168,
+        11.0,
+        0,
+        0,
+        0
+      ],
+      "policy_isolation": true,
+      "passed": true,
+      "seconds": 1.7
+    },
+    {
+      "stage": "context_crash",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        168.4,
+        70.4,
+        191.4,
+        68.1
+      ],
+      "survived": true,
+      "reallocated": true,
+      "passed": true,
+      "seconds": 1.42
+    },
+    {
+      "sessions": 2,
+      "tabs": [
+        2,
+        1
+      ],
+      "shared": true,
+      "isolated": true,
+      "stale_rejected": true,
+      "history": true,
+      "agent_push": true,
+      "open_ms": 62.4,
+      "switch_frame_ms": [
+        16.1,
+        9.6,
+        9.0,
+        9.6,
+        8.5,
+        8.2,
+        9.0,
+        9.3
+      ]
+    },
+    {
+      "idle_rss_kib": 9856,
+      "rust_sdk": {
+        "model_bytes_median": 94,
+        "p50_ms": 66.962,
+        "p95_ms": 69.526,
+        "samples": 20
+      },
+      "brief": true,
+      "checks": {
+        "ambiguous": true,
+        "timeout_fresh": true,
+        "masked": true,
+        "cursor_reset": true,
+        "mcp": true
+      }
+    }
+  ],
+  "accept": [
+    {
+      "stage": "screen",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        159.6,
+        158.4
+      ],
+      "observe": true,
+      "fps": 19.56,
+      "click_to_pixel_ms": [
+        25.21,
+        34.07,
+        16.79,
+        16.63,
+        17.51
+      ],
+      "ws_ack_ms": [
+        0.95,
+        1.88,
+        1.49,
+        2.23,
+        2.01,
+        1.67,
+        1.71,
+        0.78,
+        0.67,
+        0.57,
+        0.39
+      ],
+      "order": true,
+      "independent": true,
+      "passed": true,
+      "seconds": 3.5
+    },
+    {
+      "stage": "motion",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        159.5
+      ],
+      "observe": true,
+      "click_ms": 89.68,
+      "drag_ms": 256,
+      "moves": 15,
+      "error_px": 0,
+      "passed": true,
+      "seconds": 0.6
+    },
+    {
+      "stage": "files",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        172.7,
+        140.4
+      ],
+      "observe": true,
+      "upload": true,
+      "download": true,
+      "quota": true,
+      "isolated": true,
+      "download_quota": true,
+      "passed": true,
+      "seconds": 1.75
+    },
+    {
+      "stage": "warm",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "ready_ms": 168.8,
+      "create_ms": [
+        31.0,
+        150.3
+      ],
+      "observe": true,
+      "warm_ms": 31.0,
+      "cold_ms": 150.3,
+      "passed": true,
+      "seconds": 0.41
+    },
+    {
+      "stage": "diff",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        148.2
+      ],
+      "observe": true,
+      "diff": true,
+      "stable_id": true,
+      "expired": true,
+      "passed": true,
+      "seconds": 0.37
+    },
+    {
+      "stage": "batch",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        150.5
+      ],
+      "observe": true,
+      "step_ms": [
+        88,
+        9,
+        0,
+        4
+      ],
+      "failed_index": 1,
+      "timeout_ms": 359,
+      "passed": true,
+      "seconds": 0.74
+    },
+    {
+      "stage": "profile",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        148.5,
+        177.9
+      ],
+      "observe": true,
+      "login": true,
+      "parallel": true,
+      "tab_limit": true,
+      "recovery_ms": 154.5,
+      "crash": true,
+      "server_restart": true,
+      "passed": true,
+      "seconds": 1.77
+    },
+    {
+      "stage": "grants",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        148.7
+      ],
+      "observe": true,
+      "quota": true,
+      "once": true,
+      "permanent": true,
+      "regrant": true,
+      "passed": true,
+      "seconds": 0.83
+    },
+    {
+      "stage": "idle",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        151.7
+      ],
+      "observe": true,
+      "wait_seconds": 42.0,
+      "idle_seconds": 38.31,
+      "wake": true,
+      "passed": true,
+      "seconds": 80.8
+    },
+    {
+      "stage": "proxy",
+      "build": "release",
+      "headed": false,
+      "shell_restore": "allowlisted GET",
+      "health": "UP",
+      "create_ms": [
+        153.0,
+        175.8,
+        169.3
+      ],
+      "observe": true,
+      "socks5": true,
+      "https": true,
+      "bad_pin_rejected": true,
+      "passed": true,
+      "seconds": 2.27
+    },
+    {
+      "build": "release",
+      "warm_ready": true,
+      "parallel": {
+        "nodes": [
+          "B",
+          "C"
+        ],
+        "barrier": true,
+        "elapsed_ms": 258
+      },
+      "capacity_and_region": true,
+      "stdio_bridge": true,
+      "mcp_turn": true,
+      "rust_sdk_parallel": true,
+      "transport": "TLS_AES_256_GCM_SHA384",
+      "loopback_ms": {
+        "observe": {
+          "samples": 10,
+          "median": 1.1,
+          "max": 1.4
+        },
+        "act": {
+          "samples": 10,
+          "median": 8.3,
+          "max": 8.6
+        }
+      },
+      "screen": {
+        "near_takeover": true,
+        "agent_paused": true,
+        "release": true,
+        "remote_denied": true
+      },
+      "diff_batch": true,
+      "migration": {
+        "source": "B",
+        "dest": "C",
+        "source_running": 0,
+        "api_login_status": "UNVERIFIED",
+        "domains_at_risk": [
+          "127.0.0.1"
+        ],
+        "cookies_matched": 1,
+        "local_keys": 1,
+        "http_only": true,
+        "local_storage": true,
+        "checkpoint_files": 31,
+        "login": "confirmed_by_fixture",
+        "continued": true,
+        "elapsed_ms": 307
+      },
+      "receipt_recovery_at_capacity": true,
+      "fast_window_ms": 148,
+      "timeout": [
+        {
+          "node": "B",
+          "reason": "TIMEOUT"
+        }
+      ],
+      "pinned_no_replay": true,
+      "failover": {
+        "selected": "C",
+        "skipped": [
+          {
+            "node": "B",
+            "reason": "CONNECT_OR_TLS_FAILED"
+          }
+        ],
+        "agent_restart": true
+      },
+      "no_plaintext_in_config_or_service_db": true,
+      "passed": true
+    },
+    {
+      "idle_rss_kib": 9856,
+      "tree_batch": {
+        "samples": 20,
+        "initial_response_bytes": 37796,
+        "p50_ms": 75.25,
+        "p95_ms": 77.22,
+        "response_bytes_median": 37940.5,
+        "requests": 3,
+        "server_cpu_ms_per_turn": 5.5,
+        "server_rss_kib": 14048
+      },
+      "turn": {
+        "samples": 20,
+        "initial_response_bytes": 2319,
+        "p50_ms": 67.27,
+        "p95_ms": 75.25,
+        "response_bytes_median": 194.0,
+        "requests": 1,
+        "server_cpu_ms_per_turn": 4.5,
+        "server_rss_kib": 14672
+      },
+      "rust_sdk": {
+        "model_bytes_median": 94,
+        "p50_ms": 66.815,
+        "p95_ms": 68.29,
+        "samples": 20
+      },
+      "brief": true,
+      "checks": {
+        "ambiguous": true,
+        "timeout_fresh": true,
+        "masked": true,
+        "cursor_reset": true,
+        "mcp": true
+      }
+    },
+    {
+      "fps": 57.5,
+      "frame_bytes": 4375,
+      "clicks": 20,
+      "pixel_ms": {
+        "median": 17.06,
+        "maximum": 31.64
+      },
+      "ack_ms": {
+        "median": 1.3,
+        "maximum": 12.98
+      },
+      "pixel_samples": [
+        31.64,
+        18.36,
+        18.1,
+        18.36,
+        17.6,
+        16.16,
+        16.2,
+        16.96,
+        18.39,
+        17.39,
+        16.14,
+        15.44,
+        16.29,
+        16.9,
+        18.14,
+        17.19,
+        14.78,
+        17.01,
+        16.08,
+        17.1
+      ],
+      "frames_with_paused_viewer": 57,
+      "drag_guard": true,
+      "spectator_fps": 5.0,
+      "shared_and_handoff": true,
+      "handoff": [
+        "CONTROL_CHANGED",
+        "hits-34"
+      ],
+      "agent_ms": {
+        "median": 3.96,
+        "maximum": 13.41
+      },
+      "agent_samples": [
+        13.41,
+        4.11,
+        5.41,
+        3.84,
+        4.65,
+        3.63,
+        3.22,
+        3.12,
+        4.07,
+        3.28
+      ],
+      "ack_samples": [
+        12.98,
+        1.48,
+        1.19,
+        2.3,
+        1.02,
+        1.69,
+        1.44,
+        1.21,
+        1.21,
+        1.28,
+        1.62,
+        1.51,
+        1.96,
+        1.33,
+        1.12,
+        1.25,
+        1.18,
+        1.54,
+        1.08,
+        1.27
+      ]
+    },
+    {
+      "clicks": 3,
+      "concurrent": true,
+      "partial": true,
+      "conflict": true,
+      "restart": true,
+      "missing_reply": true
+    }
+  ],
+  "first_run": {
+    "9a342fe": {
+      "process": {
+        "observe": {
+          "stage": "hot",
+          "build": "prior",
+          "headed": false,
+          "shell_restore": "allowlisted GET",
+          "health": "UP",
+          "create_ms": [
+            174.9
+          ],
+          "storage": [
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                1460
+              ],
+              "tasks": 14
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                2805
+              ],
+              "tasks": 14
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                2805
+              ],
+              "tasks": 14
+            }
+          ],
+          "initial": [
+            12400,
+            2.7,
+            4,
+            249696,
+            20.5
+          ],
+          "mode": "process",
+          "ms": [
+            1.866,
+            2.145,
+            2.459
+          ],
+          "cdp_calls": 900,
+          "probe_bytes": null,
+          "collect_us": 416994,
+          "after": [
+            13024,
+            15.0,
+            4,
+            294880,
+            62.3
+          ],
+          "passed": true,
+          "seconds": 1.03
+        },
+        "delayed": {
+          "health_ms": [
+            0.16,
+            0.27
+          ],
+          "n": 50,
+          "page_delay_ms": 45,
+          "create_ms": 158.4,
+          "tree_tokens": 6307,
+          "full_tokens": 906,
+          "brief_tokens": 750,
+          "filtered_tokens": 77,
+          "normal_ms": [
+            74.82,
+            76.77
+          ],
+          "normal_diff_tokens": [
+            72.0,
+            74
+          ],
+          "brief_ms": [
+            74.82,
+            76.86
+          ],
+          "brief_diff_tokens": [
+            58.0,
+            62
+          ]
+        },
+        "sync": {
+          "health_ms": [
+            0.16,
+            0.3
+          ],
+          "n": 50,
+          "page_delay_ms": 0,
+          "create_ms": 154.26,
+          "tree_tokens": 6291,
+          "full_tokens": 897,
+          "brief_tokens": 741,
+          "filtered_tokens": 74,
+          "normal_ms": [
+            33.12,
+            34.25
+          ],
+          "normal_diff_tokens": [
+            72.0,
+            76
+          ],
+          "brief_ms": [
+            33.2,
+            34.0
+          ],
+          "brief_diff_tokens": [
+            58.0,
+            62
+          ]
+        }
+      },
+      "context": {
+        "observe": {
+          "stage": "hot",
+          "build": "prior",
+          "headed": false,
+          "shell_restore": "allowlisted GET",
+          "health": "UP",
+          "create_ms": [
+            173.6
+          ],
+          "storage": [
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            }
+          ],
+          "initial": [
+            12384,
+            3.1,
+            5,
+            343136,
+            45.3
+          ],
+          "mode": "context",
+          "ms": [
+            2.237,
+            2.743,
+            2.97
+          ],
+          "cdp_calls": 900,
+          "probe_bytes": null,
+          "collect_us": 547612,
+          "after": [
+            12976,
+            18.5,
+            5,
+            366320,
+            64.6
+          ],
+          "passed": true,
+          "seconds": 1.15
+        },
+        "delayed": {
+          "health_ms": [
+            0.11,
+            0.17
+          ],
+          "n": 50,
+          "page_delay_ms": 45,
+          "create_ms": 151.16,
+          "tree_tokens": 6309,
+          "full_tokens": 899,
+          "brief_tokens": 743,
+          "filtered_tokens": 78,
+          "normal_ms": [
+            77.68,
+            85.59
+          ],
+          "normal_diff_tokens": [
+            72.0,
+            76
+          ],
+          "brief_ms": [
+            77.9,
+            86.18
+          ],
+          "brief_diff_tokens": [
+            59.0,
+            61
+          ]
+        },
+        "sync": {
+          "health_ms": [
+            0.1,
+            0.16
+          ],
+          "n": 50,
+          "page_delay_ms": 0,
+          "create_ms": 150.61,
+          "tree_tokens": 6284,
+          "full_tokens": 900,
+          "brief_tokens": 744,
+          "filtered_tokens": 72,
+          "normal_ms": [
+            33.17,
+            36.37
+          ],
+          "normal_diff_tokens": [
+            73.0,
+            76
+          ],
+          "brief_ms": [
+            33.25,
+            37.57
+          ],
+          "brief_diff_tokens": [
+            59.0,
+            62
+          ]
+        }
+      },
+      "cpu": {
+        "idle_rss_kib": 9824,
+        "tree_batch": {
+          "samples": 35,
+          "initial_response_bytes": 37797,
+          "p50_ms": 83.17,
+          "p95_ms": 87.28,
+          "response_bytes_median": 37943,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 6.57,
+          "server_rss_kib": 14224
+        },
+        "turn": {
+          "samples": 35,
+          "initial_response_bytes": 2319,
+          "p50_ms": 75.03,
+          "p95_ms": 77.45,
+          "response_bytes_median": 194,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 4.29,
+          "server_rss_kib": 14464
+        }
+      }
+    },
+    "1bdb43d": {
+      "process": {
+        "observe": {
+          "stage": "hot",
+          "build": "release",
+          "headed": false,
+          "shell_restore": "allowlisted GET",
+          "health": "UP",
+          "create_ms": [
+            165.8
+          ],
+          "storage": [
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                1460
+              ],
+              "tasks": 14
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                2805
+              ],
+              "tasks": 14
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [
+                2805
+              ],
+              "tasks": 14
+            }
+          ],
+          "initial": [
+            12624,
+            3.5,
+            4,
+            258608,
+            13.3
+          ],
+          "mode": "process",
+          "ms": [
+            1.295,
+            1.729,
+            2.015
+          ],
+          "cdp_calls": 900,
+          "probe_bytes": 50400,
+          "collect_us": 273052,
+          "after": [
+            13152,
+            16.7,
+            4,
+            293968,
+            65.3
+          ],
+          "passed": true,
+          "seconds": 0.85
+        },
+        "delayed": {
+          "health_ms": [
+            0.12,
+            0.2
+          ],
+          "n": 50,
+          "page_delay_ms": 45,
+          "create_ms": 167.81,
+          "tree_tokens": 6237,
+          "full_tokens": 877,
+          "brief_tokens": 721,
+          "filtered_tokens": 72,
+          "normal_ms": [
+            67.34,
+            76.19
+          ],
+          "normal_diff_tokens": [
+            73.0,
+            75
+          ],
+          "brief_ms": [
+            66.86,
+            75.77
+          ],
+          "brief_diff_tokens": [
+            58.5,
+            63
+          ]
+        },
+        "sync": {
+          "health_ms": [
+            0.16,
+            0.22
+          ],
+          "n": 50,
+          "page_delay_ms": 0,
+          "create_ms": 138.27,
+          "tree_tokens": 6283,
+          "full_tokens": 893,
+          "brief_tokens": 737,
+          "filtered_tokens": 75,
+          "normal_ms": [
+            17.6,
+            33.45
+          ],
+          "normal_diff_tokens": [
+            72.0,
+            76
+          ],
+          "brief_ms": [
+            24.17,
+            33.37
+          ],
+          "brief_diff_tokens": [
+            58.0,
+            62
+          ]
+        }
+      },
+      "context": {
+        "observe": {
+          "stage": "hot",
+          "build": "release",
+          "headed": false,
+          "shell_restore": "allowlisted GET",
+          "health": "UP",
+          "create_ms": [
+            194.5
+          ],
+          "storage": [
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            },
+            {
+              "pss_kib": null,
+              "caches_bytes": [],
+              "tasks": 11
+            }
+          ],
+          "initial": [
+            12416,
+            2.7,
+            4,
+            274512,
+            35.5
+          ],
+          "mode": "context",
+          "ms": [
+            1.25,
+            1.463,
+            1.572
+          ],
+          "cdp_calls": 900,
+          "probe_bytes": 50700,
+          "collect_us": 261033,
+          "after": [
+            13008,
+            16.9,
+            4,
+            293472,
+            61.9
+          ],
+          "passed": true,
+          "seconds": 0.85
+        },
+        "delayed": {
+          "health_ms": [
+            0.11,
+            0.17
+          ],
+          "n": 50,
+          "page_delay_ms": 45,
+          "create_ms": 176.6,
+          "tree_tokens": 6271,
+          "full_tokens": 898,
+          "brief_tokens": 742,
+          "filtered_tokens": 73,
+          "normal_ms": [
+            66.72,
+            74.38
+          ],
+          "normal_diff_tokens": [
+            73.0,
+            77
+          ],
+          "brief_ms": [
+            66.57,
+            74.65
+          ],
+          "brief_diff_tokens": [
+            59.0,
+            61
+          ]
+        },
+        "sync": {
+          "health_ms": [
+            0.16,
+            0.21
+          ],
+          "n": 50,
+          "page_delay_ms": 0,
+          "create_ms": 178.08,
+          "tree_tokens": 6267,
+          "full_tokens": 882,
+          "brief_tokens": 726,
+          "filtered_tokens": 70,
+          "normal_ms": [
+            17.37,
+            33.43
+          ],
+          "normal_diff_tokens": [
+            72.5,
+            76
+          ],
+          "brief_ms": [
+            20.91,
+            34.14
+          ],
+          "brief_diff_tokens": [
+            58.5,
+            61
+          ]
+        }
+      },
+      "cpu": {
+        "idle_rss_kib": 9872,
+        "tree_batch": {
+          "samples": 35,
+          "initial_response_bytes": 37796,
+          "p50_ms": 75.48,
+          "p95_ms": 84.66,
+          "response_bytes_median": 37942,
+          "requests": 3,
+          "server_cpu_ms_per_turn": 6.0,
+          "server_rss_kib": 14176
+        },
+        "turn": {
+          "samples": 35,
+          "initial_response_bytes": 2319,
+          "p50_ms": 74.32,
+          "p95_ms": 76.74,
+          "response_bytes_median": 194,
+          "requests": 1,
+          "server_cpu_ms_per_turn": 5.14,
+          "server_rss_kib": 14544
+        }
+      }
+    }
+  }
+}

@@ -1,5 +1,7 @@
 # BrowserCloud Lite
 
+[最新实测与复现方法](docs/hot.md) 覆盖重复观察、输入等待和共享进程内存。
+
 [优化报告、回归数据及低资源配置](docs/optimization.md) · [观看与接管](docs/remote.md)
 
 单机创建支持可选 `idempotency_key`，重试时保持调用身份、键和参数相同。多节点调度入口不支持创建回放。压力拒绝时退避重试，不自动重发结果不明的点击或输入。默认每会话独立进程。无头临时任务可用 `isolation_mode="context"` 共享 Chromium，默认每进程最多 4 个同一令牌的会话。关闭、空闲到期、进程崩溃或服务重启时丢弃浏览器状态。见 [BrowserContext 使用边界、内存和延迟实测](docs/context.md)。
